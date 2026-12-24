@@ -1,0 +1,6 @@
+# Chromium e i file di compilazione pesano alcuni GB: stanno su D:, che ha spazio.
+[build]
+target-dir = 'D:\RuProx-build\target'
+[env]
+# Stessa versione di CEF con H.264 e AAC: build di Devolutions, vedi README.
+CEF_PATH = 'D:\RuProx-build\cef-codec'
