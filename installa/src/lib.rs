@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-pub const SITE: &str = "https://gabrielstudio.dev/ruprox/";
+pub const SITE: &str = "https://raw.githubusercontent.com/gab5554/RuProx/aggiornamenti/";
 /// Verifica la firma delle versioni. La chiave segreta corrispondente resta solo all'autore.
 const PUBLIC: &str = include_str!("../../assets/chiave-pubblica.txt");
 pub const MAGIC: &[u8; 8] = b"RUPROX01";

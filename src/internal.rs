@@ -37,6 +37,10 @@ input{font:14px 'Segoe UI';color:var(--ink);background:var(--card);border:1px so
 .top h1{margin:0;flex:1}
 .item{display:flex;align-items:center;gap:16px;padding:8px 20px;border-top:1px solid var(--line)}
 .item:first-child{border-top:0}
+.fav{flex:none;box-sizing:border-box;width:32px;height:32px;border-radius:8px;font-style:normal;font-weight:600;line-height:32px;text-align:center;background:var(--raised);color:var(--acc)}
+img.fav{padding:6px;background:#fff;object-fit:contain}
+img.pale{background:#24262a}
+.item .fav{width:24px;height:24px;line-height:24px;font-size:13px;border-radius:6px}.item img.fav{padding:4px}
 .item a.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item span{color:var(--mute);font-size:13px;white-space:nowrap}
 .item .x{color:var(--mute);font-size:13px}
@@ -129,11 +133,11 @@ pub fn page(url: &str, private: bool) -> Option<String> {
         "updates" => updates(q("attendi") == "1"),
         "terms" => paper("Condizioni d'uso", &format!("<p>Versione del {}</p>{}", terms_day(), include_str!("../assets/condizioni.html"))),
         "privacy" => paper("Informativa sulla privacy", &format!("<p>Versione del {}</p>{}", terms_day(), include_str!("../assets/privacy.html"))),
-        "licenses" => paper("Licenze", &format!("<p><a class=btn href='ruprox://chromium/'>Licenze di Chromium</a></p><p>Il logo e l'interfaccia di RuProx sono di Gabriel. Queste sono le librerie Rust incluse. La libreria adblock è di Brave, con licenza MPL 2.0: il codice è nel deposito indicato accanto al nome.</p><p>I filtri di EasyList e uBlock Origin e gli script raccolti da Ghostery non sono inclusi: RuProx li scarica dai loro siti e restano soggetti alle rispettive licenze.</p><pre style='white-space:pre-wrap;font:12px/18px Consolas;overflow-wrap:anywhere'>{}</pre>", escape(include_str!("../assets/licenze-rust.txt")))),
+        "licenses" => paper("Licenze", &format!("<p><a class=btn href='ruprox://chromium/'>Licenze di Chromium</a></p><p>Il logo e l'interfaccia di RuProx sono di Gabriel. Queste sono le librerie Rust incluse. La libreria adblock è di Brave, con licenza MPL 2.0: il codice è nel deposito indicato accanto al nome.</p><p>I filtri di EasyList, uBlock Origin e HaGeZi e gli script raccolti da Ghostery non sono inclusi: RuProx li scarica dai loro siti e restano soggetti alle rispettive licenze.</p><pre style='white-space:pre-wrap;font:12px/18px Consolas;overflow-wrap:anywhere'>{}</pre>", escape(include_str!("../assets/licenze-rust.txt")))),
         "chromium" => std::env::current_exe().ok().and_then(|e| std::fs::read_to_string(e.with_file_name("licenze-chromium.html")).ok()).unwrap_or_else(|| error(url, "Manca il file licenze-chromium.html nella cartella di RuProx")),
         "bookmarks" => {
             let m = store::get().marks.clone();
-            let l: String = m.iter().rev().map(|e| format!("<div class=item><a class=t href=\"{}\">{}</a><span>{}</span><a class=x href=\"ruprox://do/unmark?u={}\">Togli</a></div>", escape(&e.url), escape(&e.title), escape(&host(&e.url)), enc(&e.url))).collect();
+            let l: String = m.iter().rev().map(|e| format!("<div class=item>{}<a class=t href=\"{}\">{}</a><span>{}</span><a class=x href=\"ruprox://do/unmark?u={}\">Togli</a></div>", sign(&e.url, &host(&e.url)), escape(&e.url), escape(&e.title), escape(&host(&e.url)), enc(&e.url))).collect();
             shell("bookmarks", "Preferiti", &format!("<h1>Preferiti</h1><div class=card>{}</div>", if l.is_empty() { "<div class=empty>Nessun preferito. La stella nella barra degli indirizzi aggiunge la pagina aperta</div>".into() } else { l }))
         }
         "downloads" => {
@@ -162,16 +166,20 @@ fn private_home() -> String {
 }
 /// Migliaia separate dal punto.
 pub fn thousands(n: u64) -> String { let s = n.to_string(); s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(".") }
+/// L'icona del sito o, se non è ancora nota, la sua iniziale.
+fn sign(url: &str, name: &str) -> String {
+    match store::icon(url) { Some((d, pale)) => format!("<img class='fav{}' src='{d}' alt=''>", if pale { " pale" } else { "" }), None => format!("<i class=fav>{}</i>", escape(&name.chars().next().unwrap_or(' ').to_uppercase().to_string())) }
+}
 fn home() -> String {
     let (engine, top, marks, last, total) = { let g = store::get(); (g.set.engine.clone(), g.top(8), g.marks.clone(), g.history.iter().rev().take(40).cloned().collect::<Vec<_>>(), g.blocked + shield::fresh()) };
     let (search, me) = (store::search_url(), profiles::current());
-    let tile = |n: &str, u: &str| format!("<a class=tile href=\"{}\"><i>{}</i><span>{}</span></a>", escape(u), escape(&n.chars().next().unwrap_or(' ').to_uppercase().to_string()), escape(n));
+    let tile = |n: &str, u: &str| format!("<a class=tile href=\"{}\">{}<span>{}</span></a>", escape(u), sign(u, n), escape(n));
     let grid = |t: &str, l: String| format!("<section><h2>{t}</h2><div class=grid>{l}</div></section>");
     let mut left = String::new();
     if !marks.is_empty() { left += &grid("Preferiti", marks.iter().rev().take(8).map(|e| tile(&e.title, &e.url)).collect()) }
     left += &if top.is_empty() { grid("Per iniziare", [("YouTube", "https://www.youtube.com/"), ("Gmail", "https://mail.google.com/"), ("Wikipedia", "https://it.wikipedia.org/"), ("Google Maps", "https://www.google.com/maps")].iter().map(|e| tile(e.0, e.1)).collect()) } else { grid("Più visitati", top.iter().map(|e| tile(&e.0, &e.1)).collect()) };
     let mut seen = std::collections::HashSet::new();
-    let recent: String = last.iter().filter(|e| seen.insert(if e.title.is_empty() { e.url.clone() } else { format!("{} {}", host(&e.url), e.title) })).take(6).map(|e| format!("<a href=\"{}\"><span>{}</span><em>{}</em></a>", escape(&e.url), escape(if e.title.is_empty() { &e.url } else { &e.title }), escape(&host(&e.url)))).collect();
+    let recent: String = last.iter().filter(|e| seen.insert(if e.title.is_empty() { e.url.clone() } else { format!("{} {}", host(&e.url), e.title) })).take(6).map(|e| format!("<a href=\"{}\">{}<div><span>{}</span><em>{}</em></div></a>", escape(&e.url), sign(&e.url, &host(&e.url)), escape(if e.title.is_empty() { &e.url } else { &e.title }), escape(&host(&e.url)))).collect();
     let right = format!("<aside>{}<div class=card id=stop><strong>{}</strong><p>annunci e tracciatori fermati in questo profilo</p><a href='ruprox://settings/#protezione'>Protezione</a></div></aside>", if recent.is_empty() { String::new() } else { format!("<h2>Riprendi da qui</h2><div class='card last'>{recent}</div>") }, thousands(total));
     doc("Nuova scheda", "
 body{overflow-x:hidden}
@@ -187,10 +195,9 @@ section{margin-bottom:32px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-top:12px}
 .tile{display:flex;align-items:center;gap:12px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line);min-width:0}
 .tile:hover,.last a:hover{background:var(--raised)}
-.tile i{font-style:normal;font-weight:600;flex:none;width:32px;height:32px;line-height:32px;text-align:center;border-radius:8px;background:var(--raised);color:var(--acc)}
 .tile span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 aside .card{overflow:hidden;margin:12px 0 24px}
-.last a{display:block;padding:8px 16px;border-top:1px solid var(--line)}.last a:first-child{border-top:0}
+.last a{display:flex;align-items:center;gap:12px;padding:8px 16px;border-top:1px solid var(--line)}.last a:first-child{border-top:0}.last div{min-width:0}
 .last span,.last em{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.last em{font-style:normal;font-size:13px;color:var(--mute)}
 #stop{padding:16px}#stop strong{display:block;font-size:32px;line-height:40px;font-weight:600;font-variant-numeric:tabular-nums}#stop p{color:var(--dim);margin-bottom:12px}#stop a{color:var(--acc)}
 footer{color:var(--mute);font-size:13px;padding-top:24px}footer a{color:var(--dim)}
@@ -211,14 +218,14 @@ fn setup(p: usize) -> String {
         1 => format!("<h1>Un browser tuo,<br>dalla cornice al motore</h1><p class=lead>RuProx è scritto in Rust e mostra le pagine con Chromium. Ferma annunci e tracciatori e tiene separati i tuoi account.</p><p class=lead>In pochi passaggi scegli profilo, aspetto e protezione. Potrai cambiare tutto dalle impostazioni.</p>{}<p class=by>Realizzato da Gabriel, gabrielstudio.dev</p>", next(2, "Inizia")),
         2 => format!("<h1>Condizioni e privacy</h1><p class=lead>I punti essenziali. I testi completi valgono più del riassunto.</p><div class=card>{}{}{}{}</div>{}",
             row("I dati restano qui", "Cronologia, preferiti e accessi sono salvati su questo computer. L'autore non riceve nulla", ""),
-            row("Collegamenti esterni", "Oltre ai siti che apri, RuProx contatta Google per i componenti di Chromium ed EasyList, uBlock Origin e GitHub per i filtri", ""),
+            row("Collegamenti esterni", "Oltre ai siti che apri, RuProx contatta Google per i componenti di Chromium ed EasyList, uBlock Origin e GitHub per i filtri e gli aggiornamenti", ""),
             row("Nessuna garanzia", "Il programma è gratuito e fornito così com'è, nei limiti consentiti dalla legge", ""),
             row("Testi completi", "", "<a class=btn href='ruprox://terms/'>Condizioni d'uso</a><a class=btn href='ruprox://privacy/'>Privacy</a><a class=btn href='ruprox://licenses/'>Licenze</a>"),
             if ok { format!("<p class=dim>Hai già accettato questa versione.</p>{}", next(3, "Continua")) } else { "<form action='ruprox://do/accept'><input type=hidden name=go value='setup/?p=3'><label class=yes><input type=checkbox required><span>Ho letto e accetto le condizioni d'uso, e ho preso visione dell'informativa sulla privacy</span></label><div class=go><button class='btn main'>Accetta e continua</button><a class=btn href='ruprox://setup/?p=1'>Indietro</a></div></form>".into() }),
         3 => format!("<h1>Il tuo profilo</h1><p class=lead>Ogni profilo ha account, cookie, cronologia e preferiti separati. Puoi usarne uno per il lavoro e uno per te, ciascuno con il suo account Google.</p><form action='ruprox://do/profile'><input type=hidden name=id value='{}'><input type=hidden name=go value='setup/?p=4'><div class=card><div class=row><div>Nome</div><input name=n maxlength=24 required value=\"{}\" style='width:260px'></div><div class=row><div>Colore</div><div class=colors>{}</div></div></div><p class=dim>Per collegare un account Google accedi da YouTube o Gmail quando la configurazione è finita: resterà solo in questo profilo.</p><div class=go><button class='btn main'>Continua</button><a class=btn href='ruprox://setup/?p=2'>Indietro</a></div></form>", me.id, escape(&me.name), colors(me.color)),
         4 => format!("<h1>Aspetto</h1><p class=lead>Il tema colora la finestra, i menu e le pagine di RuProx. Provane quanti vuoi: cambia subito.</p><div class=card>{}{}</div>{}", row("Luminosità", "Vale anche per i siti che ne hanno una scura", &seg("theme", &s.theme, &[("system", "Come Windows"), ("light", "Chiaro"), ("dark", "Scuro")])), looks(""), next(5, "Continua")),
         5 => format!("<h1>Protezione e ricerca</h1><p class=lead>Lo scudo accanto alla barra degli indirizzi mostra cosa è stato fermato e permette eccezioni per ogni sito.</p><div class=card>{}{}{}{}</div>{}",
-            row("Blocca annunci e tracciatori", "Con i filtri di EasyList e uBlock Origin", &switch("ads", s.ads)),
+            row("Blocca annunci e tracciatori", "Con i filtri di EasyList, uBlock Origin e HaGeZi", &switch("ads", s.ads)),
             row("Blocca i cookie di altri siti", "Limita chi ti segue da un sito all'altro", &switch("cookies", s.cookies)),
             row("JavaScript", "Senza, molti siti non funzionano. Si può spegnere anche su un solo sito", &switch("js", s.js)),
             row("Motore di ricerca", "", &seg("engine", &s.engine, &engines)), next(6, "Continua")),
@@ -287,7 +294,7 @@ fn updates(wait: bool) -> String {
     let turn = if busy || wait { "<meta http-equiv=refresh content='1;url=ruprox://updates/'>" } else { "" };
     let ctl = if !update::installed() { "" } else if matches!(s, Ready(_)) { "<a class='btn main' href='ruprox://do/restart'>Riavvia e aggiorna</a>" } else if busy || wait { "" } else { "<a class=btn href='ruprox://do/check'>Controlla ora</a>" };
     let auto = if update::installed() { row("Aggiornamenti automatici", "Cerca una versione nuova all'avvio e ogni sei ore", &switch("updates", store::get().set.updates)) } else { String::new() };
-    shell("about", "Aggiornamenti", &format!("{turn}<h1>Aggiornamenti</h1><div class=card>{}{auto}</div><p class=dim style='max-width:640px'>Le versioni nuove correggono anche i problemi di sicurezza di Chromium. Arrivano da gabrielstudio.dev e si installano solo se la firma è quella dell'autore. Se usi più profili, chiudili tutti.</p>", row(&format!("RuProx {}", env!("CARGO_PKG_VERSION")), &if wait && !busy { "Sto controllando".into() } else { told(&s) }, ctl)))
+    shell("about", "Aggiornamenti", &format!("{turn}<h1>Aggiornamenti</h1><div class=card>{}{auto}</div><p class=dim style='max-width:640px'>Le versioni nuove correggono anche i problemi di sicurezza di Chromium. Arrivano da GitHub e si installano solo se la firma è quella dell'autore. Se usi più profili, chiudili tutti.</p>", row(&format!("RuProx {}", env!("CARGO_PKG_VERSION")), &if wait && !busy { "Sto controllando".into() } else { told(&s) }, ctl)))
 }
 fn settings() -> String {
     let s = store::get().set.clone();
@@ -328,10 +335,11 @@ fn settings() -> String {
 fn history() -> String {
     let h: Vec<Entry> = store::get().history.iter().rev().take(500).cloned().collect();
     let (mut out, mut last) = (String::new(), String::new());
+    let mut icons = std::collections::HashMap::new();
     for e in &h {
         let (day, t) = local(e.t);
         if day != last { if !last.is_empty() { out += "</div>" } out += &format!("<h2>{day}</h2><div class=card>"); last = day }
-        out += &format!("<div class=item><span>{t}</span><a class=t href=\"{}\">{}</a><span>{}</span><a class=x href=\"ruprox://do/forget?t={}&u={}\">Rimuovi</a></div>", escape(&e.url), escape(&e.title), escape(&host(&e.url)), e.t, enc(&e.url));
+        out += &format!("<div class=item><span>{t}</span>{}<a class=t href=\"{}\">{}</a><span>{}</span><a class=x href=\"ruprox://do/forget?t={}&u={}\">Rimuovi</a></div>", icons.entry(host(&e.url)).or_insert_with(|| sign(&e.url, &host(&e.url))), escape(&e.url), escape(&e.title), escape(&host(&e.url)), e.t, enc(&e.url));
     }
     out += if h.is_empty() { "<div class=card><div class=empty>Nessuna pagina visitata</div></div>" } else { "</div>" };
     shell("history", "Cronologia", &format!("<div class=top><h1>Cronologia</h1><a class=btn href='ruprox://do/clear?w=history'>Cancella tutto</a></div>{out}"))

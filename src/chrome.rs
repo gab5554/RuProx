@@ -77,9 +77,38 @@ pub(super) unsafe fn nc_calc(h: HWND, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
+/// Larghezza minima di una scheda: l'icona con un po' d'aria.
+const TAB_MIN: f32 = 36.;
+/// Dove stanno icona e chiusura e quanto spazio ha il titolo, in una scheda larga `w`. Le parti non si toccano mai:
+/// quando manca posto sparisce il titolo, poi nella scheda attiva resta solo la chiusura.
+fn tab_parts(w: f32, on: bool, over: bool) -> (Option<f32>, f32, Option<f32>) {
+    if w >= 84. { let x = on || over; return (Some(12.), w - 36. - if x { 32. } else { 10. }, x.then_some(w - 28.)) }
+    if !on { return (Some((w - 16.) / 2.), 0., None) }
+    if w >= 60. { (Some(10.), 0., Some(w - 28.)) } else { (None, 0., Some((w - 20.) / 2.)) }
+}
+
 impl App {
     fn zoomed(&self) -> bool { unsafe { IsZoomed(self.hwnd).as_bool() } }
-    pub(super) fn tab_w(&self) -> f32 { ((self.client().0 - (8. + 3. * WIN_W + 40. + 32.) * self.dpi) / self.n() as f32).clamp(24. * self.dpi, 232. * self.dpi) }
+    /// Spazio delle schede: restano fuori il pulsante per aprirne una e un tratto per trascinare la finestra.
+    fn tab_room(&self) -> f32 { (self.client().0 - (8. + 3. * WIN_W + 40. + 32.) * self.dpi).max(TAB_MIN * self.dpi) }
+    pub(super) fn tab_w(&self) -> f32 { (self.tab_room() / self.n() as f32).clamp(TAB_MIN * self.dpi, 232. * self.dpi) }
+    /// Quante schede intere si vedono: la striscia scorre a scatti di una scheda, così nessuna resta a metà.
+    fn tab_seen(&self) -> usize { ((self.tab_room() / self.tab_w() + 0.01) as usize).clamp(1, self.n().max(1)) }
+    /// Prima scheda visibile. Se cambia la scheda attiva, il numero o la larghezza, quella attiva torna in vista.
+    fn tab_first(&self) -> usize {
+        let (n, see) = (self.n(), self.tab_seen());
+        let now = (self.cur, n, self.client().0 as i32);
+        let mut f = self.slide.get();
+        if self.slid.replace(now) != now { f = f.min(self.cur as f32).max(self.cur as f32 + 1. - see as f32) }
+        f = f.clamp(0., (n - see.min(n)) as f32);
+        self.slide.set(f);
+        f as usize
+    }
+    pub(super) fn tab_x(&self, i: usize) -> f32 { 8. * self.dpi + (i as f32 - self.tab_first() as f32) * self.tab_w() }
+    fn tabs_end(&self) -> f32 { 8. * self.dpi + self.tab_w() * self.tab_seen() as f32 }
+    pub(super) fn on_tabs(&self, y: f32) -> bool { self.full.is_none() && !self.setup && self.pop.is_none() && y >= 0. && y < TABS_H * self.dpi }
+    /// La rotella sopra le schede le fa scorrere.
+    pub(super) fn roll(&mut self, d: f32) { self.tab_first(); self.slide.set(self.slide.get() - d.signum() * 3.); self.tab_first(); self.redraw() }
     fn tool(&self, i: usize) -> [f32; 4] { let k = self.dpi; [(8. + 36. * i as f32) * k, (TABS_H + 6.) * k, 32. * k, 32. * k] }
     pub(super) fn addr_box(&self) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [156. * k, (TABS_H + 6.) * k, (w - (156. + 156.) * k).max(80. * k), 32. * k] }
     fn right_tool(&self, i: usize) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [w - (148. - 36. * i as f32) * k, (TABS_H + 6.) * k, 32. * k, 32. * k] }
@@ -112,11 +141,14 @@ impl App {
             if b >= 0. { return [Zone::Min, Zone::Max, Zone::Close][(b as usize).min(2)] }
             if self.setup { return Zone::Strip }
             let tw = self.tab_w();
-            let q = (x - 8. * k) / tw;
-            if q < 0. || y < 4. * k { return Zone::Strip }
-            let i = q as usize;
-            if i < self.n() { return if tw > 64. * k && (q - i as f32) * tw > tw - 32. * k || i == self.cur && (q - i as f32) * tw > tw - 24. * k { Zone::TabX(i) } else { Zone::Tab(i) } }
-            return if x < 8. * k + tw * self.n() as f32 + 40. * k { Zone::NewTab } else { Zone::Strip };
+            if x < 8. * k || y < 4. * k { return Zone::Strip }
+            let end = self.tabs_end();
+            if x < end {
+                let i = (((x - 8. * k) / tw) as usize + self.tab_first()).min(self.n() - 1);
+                let d = (x - self.tab_x(i)) / k;
+                return if tab_parts(tw / k, i == self.cur, true).2.is_some_and(|b| d >= b - 2. && d < b + 22.) { Zone::TabX(i) } else { Zone::Tab(i) };
+            }
+            return if x < end + 40. * k { Zone::NewTab } else { Zone::Strip };
         }
         if y < self.top() {
             for (i, z) in [Zone::Back, Zone::Fwd, Zone::Reload, Zone::Home].into_iter().enumerate() { if inside(&self.tool(i), x, y) { return z } }
@@ -312,7 +344,7 @@ impl App {
     /// Ciò che il passo indica nella cornice.
     fn tour_at(&self) -> [f32; 4] {
         let k = self.dpi;
-        match self.tour.unwrap_or(0) { 0 => [8. * k, 6. * k, self.tab_w() * self.n() as f32 + 40. * k, 34. * k], 1 => self.addr_box(), 2 => self.right_tool(0), 3 => self.right_tool(2), _ => self.right_tool(3) }
+        match self.tour.unwrap_or(0) { 0 => [8. * k, 6. * k, self.tabs_end() - 8. * k + 40. * k, 34. * k], 1 => self.addr_box(), 2 => self.right_tool(0), 3 => self.right_tool(2), _ => self.right_tool(3) }
     }
     fn tour_text(&self) -> Vec<String> {
         let f = gfx::font("Segoe UI", 13.5 * self.dpi, 400, false);
@@ -573,7 +605,7 @@ impl App {
                     }
                 });
             }
-            "clear" => match g("w").as_str() { "history" => store::edit(|s| s.history.clear()), "downloads" => store::edit(|s| s.downloads.clear()), "sites" => { engine::clear_sites(); self.say("Cookie e dati dei siti cancellati") } _ => {} },
+            "clear" => match g("w").as_str() { "history" => { store::edit(|s| s.history.clear()); store::forget_icons() } "downloads" => store::edit(|s| s.downloads.clear()), "sites" => { engine::clear_sites(); self.say("Cookie e dati dei siti cancellati") } _ => {} },
             "forget" => { let (t, x) = (g("t").parse::<u64>().unwrap_or(0), g("u")); store::edit(move |s| s.history.retain(|e| e.t != t || e.url != x)) }
             "unmark" => { let x = g("u"); store::edit(move |s| s.marks.retain(|m| m.url != x)) }
             "unrule" => { let h = g("h"); store::edit(move |s| { s.sites.remove(&h); }) }
@@ -688,34 +720,42 @@ impl App {
             self.glyph(c, r, g, 10., if over && z == Zone::Close { Color::hex(0xffffff) } else { p.ink });
         }
         if self.setup { c.text(f, "Configurazione di RuProx", 16. * k, 12. * k, p.dim); return }
-        let tw = self.tab_w();
-        for (i, t) in self.tabs[..self.n()].iter().enumerate() {
-            let x = 8. * k + i as f32 * tw;
+        let (tw, first) = (self.tab_w(), self.tab_first());
+        let (lo, room) = (8. * k, self.tabs_end() - 8. * k);
+        for (i, t) in self.tabs.iter().enumerate().skip(first).take(self.tab_seen()) {
+            let x = self.tab_x(i);
             let (on, over) = (i == self.cur, matches!(hot, Zone::Tab(j) | Zone::TabX(j) if j == i));
             let r = [x, 6. * k, tw, 34. * k];
             if on {
                 c.fill(r, 8. * k, p.bar);
                 c.fill([x, 24. * k, tw, 16. * k], 0., p.bar);
                 // La firma: un filo verde sotto la scheda attiva, che si riempie durante il caricamento.
-                let (fx, fw) = (x + 12. * k, (tw - 24. * k).max(0.));
+                let m = if tw < 64. * k { 6. * k } else { 12. * k };
+                let (fx, fw) = (x + m, (tw - 2. * m).max(0.));
                 let done = if t.loading { c.fill([fx, 37. * k, fw, 2. * k], 1. * k, p.acc.alpha(0.22)); t.progress.clamp(0.08, 1.) } else { 1. };
                 c.fill([fx, 37. * k, fw * done, 2. * k], 1. * k, p.acc);
             } else if over { c.fill([x + 2. * k, 8. * k, tw - 4. * k, 28. * k], 6. * k, p.bar.alpha(0.55)) }
             else if i + 1 != self.cur && i + 1 < self.n() { c.fill([x + tw - 1., 14. * k, 1., 16. * k], 0., p.dim.alpha(0.3)) }
-            let ib = [x + 12. * k, 15. * k, 16. * k, 16. * k];
-            if tw > 48. * k || !on {
+            let (icon, text, close) = tab_parts(tw / k, on, over);
+            if let Some(d) = icon {
+                let ib = [x + d * k, 15. * k, 16. * k, 16. * k];
                 match &t.icon { Some(ic) => ic.draw(c, ib), None => self.glyph(c, ib, if t.url.starts_with("ruprox://") { "\u{E737}" } else { "\u{E774}" }, 13., p.dim) }
             }
-            let close = on || over && tw > 64. * k;
-            let room = tw - 36. * k - if close { 32. } else { 10. } * k;
-            c.clip([x + 36. * k, 0., room.max(0.), TABS_H * k], || c.text(f, &t.title, x + 36. * k, 14. * k, if on { p.ink } else { p.dim }));
-            if close {
-                let b = [x + tw - 28. * k, 13. * k, 20. * k, 20. * k];
+            if text > 0. {
+                // Un ritaglio solo: il testo resta nella scheda e la scheda nella striscia.
+                let (l, r) = ((x + 36. * k).max(lo), (x + (36. + text) * k).min(lo + room));
+                if r > l { c.clip([l, 0., r - l, TABS_H * k], || c.text(f, &t.title, x + 36. * k, 14. * k, if on { p.ink } else { p.dim })) }
+            }
+            if let Some(d) = close {
+                let b = [x + d * k, 13. * k, 20. * k, 20. * k];
                 if hot == Zone::TabX(i) { c.fill(b, 5. * k, p.raised) }
                 self.glyph(c, b, "\u{E711}", 9., p.dim);
             }
         }
-        let nx = 8. * k + tw * self.n() as f32;
+        // Altre schede fuori vista: un segno sul lato da cui continuano.
+        if first > 0 { c.fill([2. * k, 14. * k, 3. * k, 16. * k], 1.5 * k, p.acc) }
+        let nx = self.tabs_end();
+        if first + self.tab_seen() < self.n() { c.fill([nx, 14. * k, 3. * k, 16. * k], 1.5 * k, p.acc) }
         self.button(c, [nx + 4. * k, 7. * k, 30. * k, 30. * k], Zone::NewTab, "\u{E710}", true);
         if self.private { let s = "Finestra privata"; let q = gfx::measure(f, s); let x = w - 3. * WIN_W * k - q - 12. * k; if x > nx + 44. * k { c.text(f, s, x, 13. * k, p.dim) } }
         let t = &self.tabs[self.cur];
@@ -912,5 +952,23 @@ impl App {
             }
             y += r.h() * k;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A nessuna larghezza icona, titolo e chiusura si sovrappongono o escono dalla scheda.
+    #[test]
+    fn schede_senza_sovrapposizioni() {
+        for w in 36..=232 { for (on, over) in [(true, false), (true, true), (false, false), (false, true)] {
+            let w = w as f32;
+            let (icon, text, close) = super::tab_parts(w, on, over);
+            let mut v = vec![];
+            if let Some(x) = icon { v.push((x, x + 16.)) }
+            if text > 0. { v.push((36., 36. + text)) }
+            if let Some(x) = close { v.push((x, x + 20.)) }
+            assert!(!v.is_empty() && v[0].0 >= 0. && v.last().unwrap().1 <= w && v.windows(2).all(|p| p[0].1 <= p[1].0), "{w} {on} {over} {v:?}");
+            assert!(!on || close.is_some());
+        } }
     }
 }

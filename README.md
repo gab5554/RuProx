@@ -8,7 +8,7 @@ Non usa WebView2, Edge o Chrome installati.
 Realizzato da Gabriel, [gabrielstudio.dev](https://gabrielstudio.dev/).
 
 - **Profili**: ognuno ha una propria cartella e un proprio processo, quindi account Google, cookie, cronologia e preferiti separati.
-- **Protezione**: annunci e tracciatori fermati con la libreria [`adblock`](https://github.com/brave/adblock-rust) di Brave e i filtri di EasyList e uBlock Origin; cookie di altri siti bloccati; eccezioni per sito dallo scudo.
+- **Protezione**: annunci e tracciatori fermati con la libreria [`adblock`](https://github.com/brave/adblock-rust) di Brave e i filtri di EasyList, uBlock Origin, HaGeZi e Peter Lowe; cookie di altri siti bloccati; eccezioni per sito dallo scudo.
 - **JavaScript** acceso o spento, ovunque o su un solo sito.
 - **Sei temi**, chiari e scuri, configurazione al primo avvio e giro guidato.
 
@@ -31,7 +31,8 @@ Contiene anche patch per il controllo remoto, attive solo con opzioni che RuProx
 
 1. Alza `version` in `Cargo.toml` e in `installa/Cargo.toml`, scrivi le novità in `NOVITA.txt`.
 2. `compila`, poi `compila pubblica`.
-3. Carica il contenuto di `Pubblica\ruprox` in modo che risponda a `https://gabrielstudio.dev/ruprox/`: prima `file`, per ultimo `versione.json`.
+3. `compila carica` manda gli aggiornamenti su GitHub, nel ramo `aggiornamenti`: RuProx li legge da lì.
+4. Crea la release su GitHub e allega `RuProx-Installa.exe`. Chi clona il codice può evitare quel ramo con `git clone --single-branch`.
 
 Chi ha già RuProx scarica solo i file cambiati. `RuProx-Installa.exe` è il programma da far scaricare; `RuProx-<versione>-completo.exe` contiene tutto e funziona senza rete.
 

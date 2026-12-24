@@ -90,6 +90,34 @@ pub fn write(d: &std::path::Path, name: &str, b: &[u8]) -> bool {
     let t = d.join(format!("{name}.tmp{}", std::process::id()));
     std::fs::write(&t, b).is_ok() && std::fs::rename(&t, d.join(name)).is_ok()
 }
+/// Icone dei siti visitati, una per dominio. Seguono la cronologia: spenta o cancellata quella, spariscono.
+fn icon_file(url: &str) -> Option<String> {
+    let h = crate::shield::host(url);
+    (!h.is_empty() && h.len() < 200 && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))).then(|| format!("{h}.png"))
+}
+pub fn save_icon(url: &str, png: &[u8], pale: bool) {
+    if png.is_empty() || png.len() > 100_000 || !get().set.history { return }
+    let (Some(n), Some(d)) = (icon_file(url), dir().map(|d| d.join("icone"))) else { return };
+    // Le icone chiare hanno un nome diverso: nelle pagine vogliono uno sfondo scuro.
+    let (n, old) = if pale { (format!("~{n}"), n) } else { (n.clone(), format!("~{n}")) };
+    _ = std::fs::remove_file(d.join(old));
+    if std::fs::read(d.join(&n)).is_ok_and(|o| o == png) { return }
+    if std::fs::create_dir_all(&d).is_ok() { write(&d, &n, png); }
+}
+/// Vero se i punti visibili (BGRA, già moltiplicati per la trasparenza) sono quasi tutti chiari.
+pub fn pale(px: &[u8]) -> bool {
+    let (mut sum, mut all) = (0u64, 0u64);
+    for p in px.chunks_exact(4) { sum += (p[0] as u64 * 29 + p[1] as u64 * 150 + p[2] as u64 * 77) >> 8; all += p[3] as u64 }
+    all > 0 && sum * 100 > all * 82
+}
+/// L'icona pronta da mettere in una pagina interna, e se è chiara.
+pub fn icon(url: &str) -> Option<(String, bool)> {
+    use base64::Engine as _;
+    let (d, n) = (dir()?.join("icone"), icon_file(url)?);
+    let (b, pale) = std::fs::read(d.join(&n)).map(|b| (b, false)).or_else(|_| std::fs::read(d.join(format!("~{n}"))).map(|b| (b, true))).ok()?;
+    Some((format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)), pale))
+}
+pub fn forget_icons() { if let Some(d) = dir() { _ = std::fs::remove_dir_all(d.join("icone")) } }
 fn list(v: &Value) -> Vec<Entry> {
     v.as_array().into_iter().flatten().filter_map(|e| Some(Entry { t: e[0].as_u64()?, url: e[1].as_str()?.into(), title: e[2].as_str()?.into() })).collect()
 }
@@ -228,6 +256,11 @@ mod tests {
         assert_eq!((r.sites.len(), r.sites["d.it"].ads, r.set.look.as_str()), (1, Some(false), "grafite"));
         assert_eq!((r.history.len(), r.marks.len(), get().marks.len()), (2, 1, 1));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn nomi_delle_icone() {
+        assert_eq!((icon_file("https://www.sito.it/a?b"), icon_file("ruprox://home/"), icon_file("http://[::1]/")), (Some("sito.it.png".into()), None, None));
+        assert_eq!((pale(&[255, 255, 255, 255, 0, 0, 0, 0]), pale(&[0, 0, 0, 255]), pale(&[0, 0, 255, 255]), pale(&[0; 4])), (true, false, false, false));
     }
     #[test]
     fn suggerimenti() {

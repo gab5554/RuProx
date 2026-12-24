@@ -101,6 +101,9 @@ struct App {
     pending: Vec<String>,
     /// Passo del giro guidato.
     tour: Option<usize>,
+    /// Scorrimento delle schede quando non ci stanno tutte, e per quale situazione è stato deciso.
+    slide: Cell<f32>,
+    slid: Cell<(usize, usize, i32)>,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -193,7 +196,7 @@ fn window(mut urls: Vec<String>, private: bool, setup: bool) {
         let Ok(hwnd) = CreateWindowExW(Default::default(), w!("RuProx"), w!("RuProx"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, (1280. * dpi) as i32, (840. * dpi) as i32, None, None, Some(inst), None) else { return };
         set_icon(hwnd);
         let dpi = GetDpiForWindow(hwnd) as f32 / 96.;
-        let a = App { hwnd, private, rt: None, over: Layer::new(hwnd, false), tip: Layer::new(hwnd, true), tabs: vec![], cur: 0, addr: Edit::default(), addr_focus: false, find: None, find_focus: false, sugg: vec![], sugg_at: None, pop: None, ctx: None, press: None, drag: Drag::None, mouse: (-1., -1.), note: None, closed: vec![], dpi, bar: store::get().set.bar, full: None, page_full: false, skip_char: false, high: None, me: profiles::current(), setup, pending, tour: None };
+        let a = App { hwnd, private, rt: None, over: Layer::new(hwnd, false), tip: Layer::new(hwnd, true), tabs: vec![], cur: 0, addr: Edit::default(), addr_focus: false, find: None, find_focus: false, sugg: vec![], sugg_at: None, pop: None, ctx: None, press: None, drag: Drag::None, mouse: (-1., -1.), note: None, closed: vec![], dpi, bar: store::get().set.bar, full: None, page_full: false, skip_char: false, high: None, me: profiles::current(), setup, pending, tour: None, slide: Cell::new(0.), slid: Cell::default() };
         let a = Rc::new(RefCell::new(a));
         WINS.with_borrow_mut(|w| w.push((hwnd.0 as isize, a.clone())));
         frame_theme(hwnd);
@@ -261,6 +264,13 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_PAINT => { a.paint(); _ = ValidateRect(Some(h), None) }
             WM_SIZE | WM_REFIT => { if !IsIconic(h).as_bool() { a.fit() } }
             WM_MOVE => a.layers(),
+            WM_MOUSEWHEEL => {
+                let mut p = POINT { x: lo(l) as i32, y: hi(l) as i32 };
+                _ = ScreenToClient(h, &mut p);
+                if !a.on_tabs(p.y as f32) { return DefWindowProcW(h, m, w, l) }
+                a.roll((w.0 >> 16) as i16 as f32);
+                return LRESULT(0);
+            }
             WM_DPICHANGED => {
                 a.dpi = (w.0 & 0xffff) as f32 / 96.;
                 let r = *(l.0 as *const RECT);
@@ -478,7 +488,10 @@ impl App {
                 if !self.private { store::edit(move |s| if let Some(l) = s.history.iter_mut().rev().take(20).find(|l| l.url == u) { l.title = t.clone() }) }
                 if cur { self.set_title() }
             }
-            Ev::Icon(p) => self.tabs[i].icon = p.map(Icon::new),
+            Ev::Icon(p, png) => {
+                if !self.private { store::save_icon(&self.tabs[i].url, &png, p.as_ref().is_some_and(|p| store::pale(&p.data))) }
+                self.tabs[i].icon = p.map(Icon::new)
+            }
             Ev::Loading(l, b, f) => {
                 let t = &mut self.tabs[i];
                 if l && !t.loading { t.failed = None; t.progress = 0. }
@@ -585,7 +598,7 @@ impl App {
         if self.pop_move(x, y) { return }
         match self.drag {
             Drag::Tab => {
-                let i = ((x - 8. * self.dpi) / self.tab_w()).clamp(0., self.n() as f32 - 1.) as usize;
+                let i = ((x - self.tab_x(0)) / self.tab_w()).clamp(0., self.n() as f32 - 1.) as usize;
                 if i != self.cur { let t = self.tabs.remove(self.cur); self.tabs.insert(i, t); self.cur = i }
             }
             Drag::Addr => { let e = self.addr_at(x); self.addr.mv(e, true) }

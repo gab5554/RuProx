@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Orderin
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 /// Nome, indirizzo, se può usare gli script più potenti (solo la fonte che li scrive).
-const LISTS: [(&str, &str, bool); 8] = [
+const LISTS: [(&str, &str, bool); 10] = [
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt", false),
     ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt", false),
     ("italia.txt", "https://easylist-downloads.adblockplus.org/easylistitaly.txt", false),
@@ -23,9 +23,13 @@ const LISTS: [(&str, &str, bool); 8] = [
     ("ubo-privacy.txt", "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt", true),
     ("ubo-pericoli.txt", "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt", true),
     ("ubo-riparazioni.txt", "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt", true),
+    (HOSTS[0], "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/thirdparties/pgl.yoyo.org/as/serverlist", false),
+    (HOSTS[1], "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt", false),
 ];
 /// Gli script vengono da una versione precisa, che nessuno può cambiare a nostra insaputa.
 const SCRIPTS: (&str, &str) = ("script.json", "https://raw.githubusercontent.com/ghostery/adblocker/7f5784d0a1dc177171ee3d6d39a7e4ac7a7eecec/packages/adblocker/assets/ublock-origin/resources.json");
+/// Domini di sola pubblicità e telemetria. Sono elenchi per DNS, che non distinguono chi chiede: vedi `outside`.
+const HOSTS: [&str; 2] = ["domini-lowe.txt", "domini-hagezi.txt"];
 const DAY: u64 = 86400;
 
 static ENGINE: RwLock<Option<Arc<adblock::Engine>>> = RwLock::new(None);
@@ -71,7 +75,9 @@ pub fn start() {
     sync();
     if !ON.load(Relaxed) || BUSY.swap(true, AcqRel) { return }
     if !ready() { std::thread::spawn(|| { build(); BUSY.store(false, Release); tell() }); } else { BUSY.store(false, Release) }
-    if updated().is_none_or(|t| store::now().saturating_sub(t) > DAY) { download() }
+    // Dopo un aggiornamento di RuProx può mancare un elenco nuovo.
+    let short = folder().is_some_and(|d| LISTS.iter().any(|l| !d.join(l.0).exists()));
+    if short || updated().is_none_or(|t| store::now().saturating_sub(t) > DAY) { download() }
 }
 fn build() {
     let Some(d) = folder() else { return };
@@ -80,7 +86,8 @@ fn build() {
     for (name, _, trusted) in LISTS {
         let Ok(t) = std::fs::read(d.join(name)) else { continue };
         any = true;
-        set.add_filter_list(conditions(&String::from_utf8_lossy(&t)), ParseOptions { permissions: PermissionMask::from_bits(trusted as u8), ..Default::default() });
+        let t = conditions(&String::from_utf8_lossy(&t));
+        set.add_filter_list(if HOSTS.contains(&name) { outside(&t) } else { t }, ParseOptions { permissions: PermissionMask::from_bits(trusted as u8), ..Default::default() });
     }
     if !any { return }
     let mut e = adblock::Engine::new_with_filter_set(set);
@@ -98,6 +105,10 @@ fn conditions(t: &str) -> String {
         else if stack.iter().all(|x| *x) { out += l; out.push('\n') }
     }
     out
+}
+/// Ferma quei domini solo quando li chiama un altro sito: chi ci va apposta deve poterli usare.
+fn outside(t: &str) -> String {
+    t.lines().filter_map(|l| l.strip_prefix("||").and_then(|l| l.strip_suffix('^')).or_else(|| l.strip_prefix("127.0.0.1 "))).map(str::trim).filter(|h| h.contains('.') && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))).map(|h| format!("||{h}^$third-party\n")).collect()
 }
 fn resources(b: &[u8]) -> Vec<Resource> {
     use base64::Engine as _;
@@ -278,6 +289,10 @@ mod tests {
     fn filtri_per_chromium() {
         let t = "a\n!#if env_firefox\nb\n!#else\nc\n!#endif\n!#if !env_mobile && env_chromium\nd\n!#if env_safari\ne\n!#endif\nf\n!#endif\ng";
         assert_eq!(conditions(t), "a\nc\nd\nf\ng\n");
+    }
+    #[test]
+    fn domini_solo_da_fuori() {
+        assert_eq!(outside("! nota\n||ads.sito.it^\n@@||x.it^\n||y.it^$popup\n127.0.0.1 pub.it\n127.0.0.1 localhost"), "||ads.sito.it^$third-party\n||pub.it^$third-party\n");
     }
     #[test]
     fn blocca_e_disinnesca() {

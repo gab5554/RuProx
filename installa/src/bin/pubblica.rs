@@ -1,5 +1,5 @@
 //! Prepara una versione da pubblicare: `compila pubblica`.
-//! Crea `Pubblica/ruprox` (da caricare su gabrielstudio.dev/ruprox) e i programmi di installazione.
+//! Crea `Pubblica/ruprox` (il ramo `aggiornamenti` su GitHub) e i programmi di installazione.
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signer, SigningKey};
 use installa::*;

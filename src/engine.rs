@@ -41,7 +41,8 @@ pub enum Ev {
     Blocked,
     Address(String),
     Title(String),
-    Icon(Option<Pixels>),
+    /// Per la scheda e, in PNG, per le pagine interne.
+    Icon(Option<Pixels>, Vec<u8>),
     Loading(bool, bool, bool),
     Progress(f32),
     Status(String),
@@ -112,7 +113,7 @@ wrap_resource_handler! {
                 r.set_mime_type(Some(&cs(&self.mime)));
                 r.set_charset(Some(&cs("utf-8")));
                 r.set_header_by_name(Some(&cs("Cache-Control")), Some(&cs("no-store")), 1);
-                if self.page { r.set_header_by_name(Some(&cs("Content-Security-Policy")), Some(&cs("default-src 'none'; style-src 'unsafe-inline'; form-action *")), 1) } else { r.set_header_by_name(Some(&cs("Access-Control-Allow-Origin")), Some(&cs("*")), 1) }
+                if self.page { r.set_header_by_name(Some(&cs("Content-Security-Policy")), Some(&cs("default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action *")), 1) } else { r.set_header_by_name(Some(&cs("Access-Control-Allow-Origin")), Some(&cs("*")), 1) }
             }
             if let Some(l) = response_length { *l = self.data.len() as i64 }
         }
@@ -280,7 +281,7 @@ wrap_display_handler! {
             let u = icon_urls.and_then(|l| std::mem::take(l).into_iter().next());
             match (u, browser.and_then(|b| b.host())) {
                 (Some(u), Some(h)) => h.download_image(Some(&cs(&u)), 1, 64, 0, Some(&mut Fav::new(self.tab))),
-                _ => push(self.tab, Ev::Icon(None)),
+                _ => push(self.tab, Ev::Icon(None, vec![])),
             }
         }
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) { FULL.set(fullscreen != 0); push(self.tab, Ev::Full(fullscreen != 0)) }
@@ -292,6 +293,8 @@ wrap_download_image_callback! {
     struct Fav { tab: usize, }
     impl DownloadImageCallback {
         fn on_download_image_finished(&self, _image_url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
+            // CEF rifiuta la richiesta se non ha dove scrivere le misure.
+            let png = image.as_ref().and_then(|i| i.as_png(1., 1, Some(&mut 0), Some(&mut 0))).map(|b| { let mut d = vec![0u8; b.size()]; b.data(Some(&mut d), 0); d }).unwrap_or_default();
             let p = image.and_then(|i| {
                 let (mut w, mut h) = (0, 0);
                 let b = i.as_bitmap(1., ColorType::BGRA_8888, AlphaType::PREMULTIPLIED, Some(&mut w), Some(&mut h))?;
@@ -299,7 +302,7 @@ wrap_download_image_callback! {
                 b.data(Some(&mut data), 0);
                 (w > 0 && h > 0 && data.len() >= (w * h * 4) as usize).then_some(Pixels { w: w as u32, h: h as u32, data })
             });
-            push(self.tab, Ev::Icon(p));
+            push(self.tab, Ev::Icon(p, png));
         }
     }
 }
