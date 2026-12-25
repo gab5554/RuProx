@@ -28,17 +28,6 @@ Le build ufficiali di CEF non li includono. Si usa la stessa versione compilata 
 verificata con `gh attestation verify`. Sta in `D:\RuProx-build\cef-codec`, con `Release` e `Resources` riuniti in `158.0.7\cef_windows_x86_64`.
 Contiene anche patch per il controllo remoto, attive solo con opzioni che RuProx non usa.
 
-## Pubblicare una versione
-
-1. Alza `version` in `Cargo.toml` e in `installa/Cargo.toml`, scrivi le novità in `NOVITA.txt`.
-2. `compila`, poi `compila pubblica`.
-3. `compila carica` manda gli aggiornamenti su GitHub, nel ramo `aggiornamenti`: RuProx li legge da lì.
-4. Crea la release su GitHub e allega `RuProx-Installa.exe`. Chi clona il codice può evitare quel ramo con `git clone --single-branch`.
-
-Chi ha già RuProx scarica solo i file cambiati. `RuProx-Installa.exe` è il programma da far scaricare; `RuProx-<versione>-completo.exe` contiene tutto e funziona senza rete.
-
-**La chiave segreta** sta in `%USERPROFILE%\.ruprox\chiave-aggiornamenti.txt`. Fanne una copia sicura e non pubblicarla: chi la possiede può far installare qualsiasi cosa a chi usa RuProx, e senza di lei non puoi più mandare aggiornamenti.
-
 ## Struttura
 
 | File | Compito |
