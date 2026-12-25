@@ -1,4 +1,6 @@
-Le schede non si sovrappongono più: quando sono tante scorrono con la rotella
-Icone dei siti nella pagina iniziale, nella cronologia e nei preferiti
-Blocco più ampio di annunci e tracciatori
-Aggiornamenti da GitHub
+Estensioni dal Chrome Web Store, con un pulsante nella barra
+Elenchi dei siti consentiti e dei domini sempre bloccati
+Icone dei siti nella pagina iniziale fin dal primo avvio
+Un vecchio errore di aggiornamento non resta più in vista dopo l'installazione
+Con "Resta connesso" spento, cookie e dati dei siti ora si cancellano davvero a ogni avvio
+Le pagine di consenso di Google funzionano anche con il blocco annunci acceso

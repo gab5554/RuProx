@@ -34,6 +34,8 @@ const DAY: u64 = 86400;
 
 static ENGINE: RwLock<Option<Arc<adblock::Engine>>> = RwLock::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
+/// Domini che l'utente vuole sempre fermi, su ogni sito.
+static BAN: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
 /// Siti su cui l'utente ha spento la protezione.
 static OFF: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
 /// Sito aperto in ogni scheda e quante richieste vi sono state fermate.
@@ -59,8 +61,29 @@ pub fn sync() {
     let g = store::get();
     ON.store(g.set.ads, Relaxed);
     *OFF.write().unwrap() = g.sites.iter().filter(|s| s.1.ads == Some(false)).map(|s| s.0.clone()).collect();
+    *BAN.write().unwrap() = g.banned.iter().cloned().collect();
 }
-pub fn active(site: &str) -> bool { ON.load(Relaxed) && !site.is_empty() && !OFF.read().unwrap().contains(site) }
+/// La voce dell'elenco che comprende questo dominio: lui stesso o uno da cui dipende.
+pub fn covered<'a>(host: &'a str, has: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let mut h = host;
+    loop { if has(h) { return Some(h) } h = h.split_once('.')?.1 }
+}
+/// Un dominio come lo scrive l'utente, anche incollando un indirizzo intero.
+pub fn domain(s: &str) -> Option<String> {
+    let s = s.trim().to_lowercase();
+    let s = s.split_once("://").map_or(s.as_str(), |x| x.1).split(['/', '?', '#', ':']).next()?.trim_start_matches("*.").trim_start_matches("www.").trim_matches('.');
+    match url::Host::parse(s).ok()? { url::Host::Domain(d) if d.contains('.') => Some(d), url::Host::Ipv4(i) => Some(i.to_string()), _ => None }
+}
+/// Le pagine con cui Google chiede il consenso non hanno annunci, ma con i filtri la scelta non si salva.
+fn consent(site: &str) -> bool { site.starts_with("consent.google.") || site == "consent.youtube.com" }
+pub fn active(site: &str) -> bool { ON.load(Relaxed) && !site.is_empty() && !consent(site) && covered(site, |h| OFF.read().unwrap().contains(h)).is_none() }
+/// Un dominio fermato dall'utente, chiamato da un sito che non sia lui stesso.
+fn banned(url: &str, site: &str) -> bool {
+    let b = BAN.read().unwrap();
+    if b.is_empty() { return false }
+    let Some(h) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)) else { return false };
+    covered(&h, |h| b.contains(h)).is_some_and(|d| covered(site, |s| s == d).is_none())
+}
 fn tell() {
     use windows::Win32::Foundation::*;
     if !TOLD.swap(true, AcqRel) { unsafe { _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(HUB.load(Relaxed) as _)), WM_COUNT, WPARAM(0), LPARAM(0)) } }
@@ -180,22 +203,23 @@ fn verdict(url: &str, from: &str, kind: &str, method: &str) -> Option<Option<Str
 }
 /// Decide chi controlla una richiesta. Le pagine principali passano sempre: ci si va apposta.
 pub fn guard(tab: usize, request: Option<&mut Request>, main: bool, from: Option<&CefString>) -> Option<ResourceRequestHandler> {
-    if main || !ON.load(Relaxed) { return None }
+    if main { return None }
     let u = CefString::from(&request?.url()).to_string();
     if !(u.starts_with("http") || u.starts_with("ws")) { return None }
     let from = from.map(|f| f.to_string()).unwrap_or_default();
     let site = if tab == 0 { host(&from) } else { TABS.lock().unwrap().get(&tab)?.0.clone() };
-    if !active(&site) { return None }
+    let ban = banned(&u, &site);
+    if !ban && !active(&site) { return None }
     let from = if from.starts_with("http") { from } else { format!("https://{site}/") };
-    Some(Guard::new(tab, from, Default::default()))
+    Some(Guard::new(tab, from, ban, Default::default()))
 }
 wrap_resource_request_handler! {
-    struct Guard { tab: usize, from: String, instead: Arc<Mutex<Option<String>>>, }
+    struct Guard { tab: usize, from: String, ban: bool, instead: Arc<Mutex<Option<String>>>, }
     impl ResourceRequestHandler {
         fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
             let Some(r) = request else { return ReturnValue::CONTINUE };
             let (u, m) = (CefString::from(&r.url()).to_string(), CefString::from(&r.method()).to_string());
-            let Some(v) = verdict(&u, &self.from, kind(r.resource_type()), &m) else { return ReturnValue::CONTINUE };
+            let Some(v) = (if self.ban { Some(None) } else { verdict(&u, &self.from, kind(r.resource_type()), &m) }) else { return ReturnValue::CONTINUE };
             if let Some(t) = TABS.lock().unwrap().get_mut(&self.tab) { t.1 += 1 }
             FRESH.fetch_add(1, Relaxed);
             tell();
@@ -221,7 +245,7 @@ thread_local! {
     static READY: RefCell<HashMap<i32, String>> = RefCell::default();
     static WATCH: RefCell<HashMap<i32, Registration>> = RefCell::default();
 }
-fn devtools(b: &Browser, id: i32, method: &str, params: &[(&str, &str)]) {
+pub fn devtools(b: &Browser, id: i32, method: &str, params: &[(&str, &str)]) {
     let (Some(h), Some(d)) = (b.host(), dictionary_value_create()) else { return };
     for (k, v) in params { d.set_string(Some(&cs(k)), Some(&cs(v))); }
     if method == "Runtime.evaluate" { d.set_bool(Some(&cs("returnByValue")), 1); }
@@ -239,11 +263,16 @@ pub fn visit(tab: usize, b: &Browser, url: &str) {
     TABS.lock().unwrap().insert(tab, (site.clone(), 0));
     let id = b.identifier();
     let on = active(&site) && ready();
-    let key = if on { url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default() } else { String::new() };
+    let ext = url.starts_with("chrome-extension://");
+    let key = if ext { url.to_string() } else if on { url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default() } else { String::new() };
     if READY.with_borrow(|r| r.get(&id).map_or("", |s| s) == key) { return }
     // Spegnere `Page` dimentica lo script del sito precedente.
     devtools(b, 0, "Page.disable", &[]);
     READY.with_borrow_mut(|r| r.insert(id, key.clone()));
+    if ext {
+        devtools(b, 0, "Page.enable", &[]);
+        return devtools(b, 0, "Page.addScriptToEvaluateOnNewDocument", &[("source", &crate::ext::shim(false))]);
+    }
     if !on { return }
     let Some(e) = ENGINE.read().unwrap().clone() else { return };
     let r = e.url_cosmetic_resources(url);
@@ -289,6 +318,15 @@ mod tests {
     fn filtri_per_chromium() {
         let t = "a\n!#if env_firefox\nb\n!#else\nc\n!#endif\n!#if !env_mobile && env_chromium\nd\n!#if env_safari\ne\n!#endif\nf\n!#endif\ng";
         assert_eq!(conditions(t), "a\nc\nd\nf\ng\n");
+    }
+    #[test]
+    fn elenchi_dell_utente() {
+        assert_eq!((domain(" https://www.Sito.it/a?b "), domain("*.pub.sito.it"), domain("perché.it")), (Some("sito.it".into()), Some("pub.sito.it".into()), Some("xn--perch-fsa.it".into())));
+        assert!(["", "sito", "due parole.it", "a_\"<b.it"].iter().all(|s| domain(s).is_none()));
+        BAN.write().unwrap().insert("male.it".into());
+        assert!(banned("https://cdn.male.it/x.js", "sito.it") && banned("wss://male.it/", "") && !banned("https://normale.it/", "sito.it"));
+        // Chi ci va apposta lo vede intero.
+        assert!(!banned("https://cdn.male.it/x.js", "male.it") && !banned("https://male.it/x.js", "www2.male.it"));
     }
     #[test]
     fn domini_solo_da_fuori() {

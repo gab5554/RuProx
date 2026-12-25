@@ -49,6 +49,8 @@ pub struct Store {
     pub downloads: Vec<Entry>,
     pub session: Vec<String>,
     pub sites: std::collections::BTreeMap<String, Site>,
+    /// Domini che l'utente vuole sempre fermi.
+    pub banned: std::collections::BTreeSet<String>,
     /// Annunci e tracciatori fermati da sempre.
     pub blocked: u64,
 }
@@ -89,6 +91,16 @@ pub fn dir() -> Option<PathBuf> {
 pub fn write(d: &std::path::Path, name: &str, b: &[u8]) -> bool {
     let t = d.join(format!("{name}.tmp{}", std::process::id()));
     std::fs::write(&t, b).is_ok() && std::fs::rename(&t, d.join(name)).is_ok()
+}
+/// Il motore tiene aperto `lockfile` finché lavora: gli altri lo possono leggere ma non scrivere. Un file rimasto da uno spegnimento brusco si apre senza errori.
+pub fn in_use(root: &std::path::Path) -> bool { let f = root.join("lockfile"); f.exists() && std::fs::OpenOptions::new().write(true).open(f).is_err() }
+/// Toglie cookie, dati dei siti e copie delle pagine dal profilo del motore. Restano le estensioni e le loro impostazioni.
+pub fn wipe(profile: &std::path::Path) {
+    for e in std::fs::read_dir(profile).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.contains("Extension") || n.ends_with("Preferences") { continue }
+        _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+    }
 }
 /// Icone dei siti visitati, una per dominio. Seguono la cronologia: spenta o cancellata quella, spariscono.
 fn icon_file(url: &str) -> Option<String> {
@@ -151,7 +163,7 @@ fn read() -> Option<Store> {
     let bo = |k: &str, d: bool| s[k].as_bool().unwrap_or(d);
     let set = Settings { engine: st("engine", &def.engine), home: st("home", ""), startup: st("startup", "new"), theme: st("theme", "system"), keep: bo("keep", true), history: bo("history", true), js: bo("js", true), bar: bo("bar", false), zoom: s["zoom"].as_u64().unwrap_or(100).clamp(30, 400) as u32, look: st("look", &def.look), ads: bo("ads", true), cookies: bo("cookies", true), updates: bo("updates", true), setup: bo("setup", false) };
     let sites = v["siti"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), Site { ads: v["annunci"].as_bool(), js: v["js"].as_bool() })).collect();
-    Some(Store { set, history: list(&v["cronologia"]), marks: list(&v["preferiti"]), downloads: list(&v["download"]), session: v["sessione"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_str()?.into())).collect(), sites, blocked: v["bloccati"].as_u64().unwrap_or(0) })
+    Some(Store { set, history: list(&v["cronologia"]), marks: list(&v["preferiti"]), downloads: list(&v["download"]), session: v["sessione"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_str()?.into())).collect(), sites, banned: v["vietati"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_str()?.into())).collect(), blocked: v["bloccati"].as_u64().unwrap_or(0) })
 }
 pub fn load() {
     if let Some(s) = read() { *get() = s }
@@ -168,7 +180,7 @@ pub fn save() {
             let s = &g.set;
             let v = json!({
                 "impostazioni": { "engine": s.engine, "home": s.home, "startup": s.startup, "theme": s.theme, "keep": s.keep, "history": s.history, "js": s.js, "bar": s.bar, "zoom": s.zoom, "look": s.look, "ads": s.ads, "cookies": s.cookies, "updates": s.updates, "setup": s.setup },
-                "cronologia": pack(&g.history), "preferiti": pack(&g.marks), "download": pack(&g.downloads), "sessione": g.session, "bloccati": g.blocked,
+                "cronologia": pack(&g.history), "preferiti": pack(&g.marks), "download": pack(&g.downloads), "sessione": g.session, "bloccati": g.blocked, "vietati": g.banned,
                 "siti": g.sites.iter().map(|(k, s)| (k.clone(), json!({ "annunci": s.ads, "js": s.js }))).collect::<serde_json::Map<_, _>>() });
             if !dir().is_some_and(|d| write(&d, "dati.json", v.to_string().as_bytes())) { LOG.lock().unwrap().splice(0..0, log); }
         }
@@ -194,6 +206,11 @@ impl Store {
         if s.ads == Some(self.set.ads) { s.ads = None }
         if s.js == Some(self.set.js) { s.js = None }
         if s == Site::default() { self.sites.remove(host); } else { self.sites.insert(host.into(), s); }
+    }
+    /// Annunci consentiti o fermati su un sito e su quelli che ne dipendono.
+    pub fn allow(&mut self, host: &str, yes: bool) {
+        if yes { return self.site(host, |x| x.ads = Some(false)) }
+        while let Some(h) = crate::shield::covered(host, |h| self.sites.get(h).is_some_and(|s| s.ads == Some(false))).map(str::to_string) { self.site(&h, |x| x.ads = None) }
     }
     pub fn visit(&mut self, url: &str, title: &str) {
         if !self.set.history || !url.starts_with("http") { return }
@@ -250,11 +267,35 @@ mod tests {
         save();
         edit(|s| s.site("d.it", |x| x.ads = Some(false)));
         edit(|s| s.site("e.it", |x| x.js = Some(true)));
+        edit(|s| { s.allow("f.it", true); s.allow("m.f.it", false); s.banned.insert("g.it".into()); });
         save();
         let r = read().unwrap();
         // Una scelta uguale alla norma non si conserva.
         assert_eq!((r.sites.len(), r.sites["d.it"].ads, r.set.look.as_str()), (1, Some(false), "grafite"));
+        assert!(r.banned.contains("g.it"));
         assert_eq!((r.history.len(), r.marks.len(), get().marks.len()), (2, 1, 1));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn profilo_in_uso() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("ruprox-uso-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!in_use(&d));
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(1).open(d.join("lockfile")).unwrap();
+        assert!(in_use(&d));
+        drop(f);
+        assert!(!in_use(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn cookie_via_estensioni_no() {
+        let d = std::env::temp_dir().join(format!("ruprox-via-{}", std::process::id()));
+        for x in ["Network/Cookies", "Local Storage/a", "Extensions/abc/m", "Local Extension Settings/abc/x", "Secure Preferences", "Login Data"] { let p = d.join(x); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap() }
+        wipe(&d);
+        let mut l: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        l.sort();
+        assert_eq!(l, ["Extensions", "Local Extension Settings", "Secure Preferences"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]

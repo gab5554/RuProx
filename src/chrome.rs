@@ -18,16 +18,16 @@ pub(super) fn pal() -> Pal {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Zone { None, Tab(usize), TabX(usize), NewTab, Strip, Min, Max, Close, Back, Fwd, Reload, Home, Addr, Star, Downloads, Menu, Mark(usize), FindPrev, FindNext, FindX, Find, AskYes, AskNo, Shield, Profile, TourNext, TourSkip, TourLook(usize) }
+pub(super) enum Zone { None, Tab(usize), TabX(usize), NewTab, Strip, Min, Max, Close, Back, Fwd, Reload, Home, Addr, Star, Downloads, Menu, Mark(usize), FindPrev, FindNext, FindX, Find, AskYes, AskNo, Shield, Exts, Profile, TourNext, TourSkip, TourLook(usize) }
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Cmd {
     NewTab, Window, Private, Reopen, Internal(&'static str), Zoom(i32), Full, Find, Exit, Back, Fwd, Reload,
     Open(String), CopyText(String), CloseTab(usize), CloseOthers(usize), Duplicate(usize), Star, Save(String), Copy, Cut, Paste, PasteGo, All,
     OpenPrivate(String), Mute(usize), Print, Source, Tools, Inspect(i32, i32), Spell(String),
-    SiteAds(String, bool), SiteJs(String, bool), User(String), AddUser, Tour, Update,
+    SiteAds(String, bool), SiteJs(String, bool), User(String), AddUser, Tour, Update, Go(String), Ext(String, String, String),
 }
-pub(super) enum Row { It { icon: &'static str, label: String, key: &'static str, cmd: Cmd, on: bool }, Sep, Zoom, Head(String, String), Switch { label: &'static str, on: bool, cmd: Cmd }, User(profiles::Profile, bool) }
+pub(super) enum Row { It { icon: &'static str, label: String, key: &'static str, cmd: Cmd, on: bool }, Sep, Zoom, Head(String, String), Switch { label: &'static str, on: bool, cmd: Cmd }, User(profiles::Profile, bool), Ext { icon: Option<Icon>, label: String, cmd: Cmd } }
 impl Row { fn h(&self) -> f32 { match self { Row::Sep => 9., Row::Head(..) => 52., _ => ROW } } }
 /// Passi del giro guidato: titolo e testo.
 const TOUR: [(&str, &str); 6] = [
@@ -110,8 +110,8 @@ impl App {
     /// La rotella sopra le schede le fa scorrere.
     pub(super) fn roll(&mut self, d: f32) { self.tab_first(); self.slide.set(self.slide.get() - d.signum() * 3.); self.tab_first(); self.redraw() }
     fn tool(&self, i: usize) -> [f32; 4] { let k = self.dpi; [(8. + 36. * i as f32) * k, (TABS_H + 6.) * k, 32. * k, 32. * k] }
-    pub(super) fn addr_box(&self) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [156. * k, (TABS_H + 6.) * k, (w - (156. + 156.) * k).max(80. * k), 32. * k] }
-    fn right_tool(&self, i: usize) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [w - (148. - 36. * i as f32) * k, (TABS_H + 6.) * k, 32. * k, 32. * k] }
+    pub(super) fn addr_box(&self) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [156. * k, (TABS_H + 6.) * k, (w - (156. + 192.) * k).max(80. * k), 32. * k] }
+    fn right_tool(&self, i: usize) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [w - (184. - 36. * i as f32) * k, (TABS_H + 6.) * k, 32. * k, 32. * k] }
     fn star_box(&self) -> [f32; 4] { let (k, a) = (self.dpi, self.addr_box()); [a[0] + a[2] - 32. * k, a[1], 32. * k, a[3]] }
     fn find_box(&self) -> [f32; 4] { let (k, w) = (self.dpi, self.client().0); [w - 372. * k, self.top() + 8. * k, 340. * k, 44. * k] }
     fn find_btn(&self, i: usize) -> [f32; 4] { let (k, b) = (self.dpi, self.find_box()); [b[0] + b[2] - (102. - 32. * i as f32) * k, b[1] + 8. * k, 28. * k, 28. * k] }
@@ -152,7 +152,7 @@ impl App {
         }
         if y < self.top() {
             for (i, z) in [Zone::Back, Zone::Fwd, Zone::Reload, Zone::Home].into_iter().enumerate() { if inside(&self.tool(i), x, y) { return z } }
-            for (i, z) in [Zone::Shield, Zone::Downloads, Zone::Profile, Zone::Menu].into_iter().enumerate() { if inside(&self.right_tool(i), x, y) { return z } }
+            for (i, z) in [Zone::Shield, Zone::Exts, Zone::Downloads, Zone::Profile, Zone::Menu].into_iter().enumerate() { if inside(&self.right_tool(i), x, y) { return z } }
             if inside(&self.star_box(), x, y) { return Zone::Star }
             if inside(&self.addr_box(), x, y) { return Zone::Addr }
             if self.bar { if let Some(i) = self.marks().iter().position(|m| inside(&m.2, x, y)) { return Zone::Mark(i) } }
@@ -207,6 +207,7 @@ impl App {
             Zone::Downloads => return self.run(Cmd::Internal("downloads")),
             Zone::Menu => return self.main_menu(),
             Zone::Shield => return self.shield_menu(),
+            Zone::Exts => return self.ext_menu(),
             Zone::Profile => return self.user_menu(),
             Zone::TourNext => return self.tour_go(true),
             Zone::TourSkip => return self.tour_go(false),
@@ -304,12 +305,12 @@ impl App {
         if let Some(c) = self.ctx.take() { cancel(&c) }
     }
     pub(super) fn main_menu(&mut self) {
-        let b = self.right_tool(3);
+        let b = self.right_tool(4);
         let mut rows = vec![
             it("\u{E710}", "Nuova scheda", "Ctrl+T", Cmd::NewTab), it("\u{E8A7}", "Nuova finestra", "Ctrl+N", Cmd::Window), it("\u{E727}", "Nuova finestra privata", "Ctrl+Maiusc+N", Cmd::Private),
             Row::It { icon: "\u{E7A7}", label: "Riapri scheda chiusa".into(), key: "Ctrl+Maiusc+T", cmd: Cmd::Reopen, on: !self.closed.is_empty() }, Row::Sep,
             Row::Zoom, Row::Sep,
-            it("\u{E734}", "Preferiti", "Ctrl+Maiusc+O", Cmd::Internal("bookmarks")), it("\u{E81C}", "Cronologia", "Ctrl+H", Cmd::Internal("history")), it("\u{E896}", "Download", "Ctrl+J", Cmd::Internal("downloads")), Row::Sep,
+            it("\u{E734}", "Preferiti", "Ctrl+Maiusc+O", Cmd::Internal("bookmarks")), it("\u{E81C}", "Cronologia", "Ctrl+H", Cmd::Internal("history")), it("\u{E896}", "Download", "Ctrl+J", Cmd::Internal("downloads")), it("\u{EA86}", "Estensioni", "", Cmd::Internal("extensions")), Row::Sep,
             it("\u{E721}", "Trova nella pagina", "Ctrl+F", Cmd::Find), it("\u{E749}", "Stampa", "Ctrl+P", Cmd::Print), it("\u{E740}", "Schermo intero", "F11", Cmd::Full), it("\u{E943}", "Strumenti per sviluppatori", "F12", Cmd::Tools), Row::Sep,
             it("\u{E713}", "Impostazioni", "", Cmd::Internal("settings")), it("\u{E77B}", "Profili", "", Cmd::Internal("profiles")), it("\u{E897}", "Giro guidato", "", Cmd::Tour), it("\u{E946}", "Informazioni su RuProx", "", Cmd::Internal("about")), Row::Sep, it("\u{E8BB}", "Esci", "", Cmd::Exit),
         ];
@@ -329,11 +330,22 @@ impl App {
             let js = rule.js.unwrap_or(set.js);
             rows.push(Row::Switch { label: "Permetti JavaScript", on: js, cmd: Cmd::SiteJs(site, !js) });
         }
-        rows.extend([Row::Sep, it("\u{E713}", "Impostazioni di protezione", "", Cmd::Internal("settings"))]);
+        rows.extend([Row::Sep, it("\u{E8FD}", "Siti consentiti e bloccati", "", Cmd::Internal("rules")), it("\u{E713}", "Impostazioni di protezione", "", Cmd::Internal("settings"))]);
+        self.open_pop(rows, b[0] + b[2] - 300. * self.dpi, b[1] + b[3] + 4. * self.dpi, 300.);
+    }
+    fn ext_menu(&mut self) {
+        let b = self.right_tool(1);
+        let mut rows = vec![];
+        if self.private { rows.push(Row::Head("Finestra privata".into(), "Qui le estensioni sono spente".into())) } else {
+            let l = ext::list();
+            if l.is_empty() { rows.push(Row::Head("Nessuna estensione".into(), "Le aggiungi dal Chrome Web Store".into())) }
+            rows.extend(l.into_iter().take(16).map(|e| Row::Ext { icon: e.icon.and_then(|p| engine::picture(&p)).map(Icon::new), cmd: Cmd::Ext(e.name.clone(), e.popup, e.options), label: e.name }));
+            rows.extend([Row::Sep, it("\u{E719}", "Apri il Chrome Web Store", "", Cmd::Go(ext::STORE.into())), it("\u{E713}", "Gestisci estensioni", "", Cmd::Internal("extensions"))]);
+        }
         self.open_pop(rows, b[0] + b[2] - 300. * self.dpi, b[1] + b[3] + 4. * self.dpi, 300.);
     }
     fn user_menu(&mut self) {
-        let b = self.right_tool(2);
+        let b = self.right_tool(3);
         self.me = profiles::current();
         let mut rows: Vec<Row> = profiles::list().into_iter().map(|p| { let mine = p.id == self.me.id; Row::User(p, mine) }).collect();
         rows.extend([Row::Sep, it("\u{E8FA}", "Aggiungi profilo", "", Cmd::AddUser), it("\u{E77B}", "Gestisci profili", "", Cmd::Internal("profiles"))]);
@@ -344,7 +356,7 @@ impl App {
     /// Ciò che il passo indica nella cornice.
     fn tour_at(&self) -> [f32; 4] {
         let k = self.dpi;
-        match self.tour.unwrap_or(0) { 0 => [8. * k, 6. * k, self.tabs_end() - 8. * k + 40. * k, 34. * k], 1 => self.addr_box(), 2 => self.right_tool(0), 3 => self.right_tool(2), _ => self.right_tool(3) }
+        match self.tour.unwrap_or(0) { 0 => [8. * k, 6. * k, self.tabs_end() - 8. * k + 40. * k, 34. * k], 1 => self.addr_box(), 2 => self.right_tool(0), 3 => self.right_tool(3), _ => self.right_tool(4) }
     }
     fn tour_text(&self) -> Vec<String> {
         let f = gfx::font("Segoe UI", 13.5 * self.dpi, 400, false);
@@ -488,10 +500,10 @@ impl App {
     pub(super) fn pop_key(&mut self, k: VIRTUAL_KEY) -> bool {
         let Some(p) = &mut self.pop else { return false };
         let n = p.rows.len();
-        let ok = |r: &Row| matches!(r, Row::It { on: true, .. } | Row::Switch { .. } | Row::User(..));
+        let ok = |r: &Row| matches!(r, Row::It { on: true, .. } | Row::Switch { .. } | Row::User(..) | Row::Ext { .. });
         match k {
             VK_DOWN | VK_UP => { let mut i = p.hot.unwrap_or(if k == VK_DOWN { n - 1 } else { 0 }); for _ in 0..n { i = if k == VK_DOWN { (i + 1) % n } else { (i + n - 1) % n }; if ok(&p.rows[i]) { p.hot = Some(i); break } } }
-            VK_RETURN => { let c = p.hot.and_then(|i| match &p.rows[i] { Row::It { cmd, on: true, .. } | Row::Switch { cmd, .. } => Some(cmd.clone()), Row::User(p, _) => Some(Cmd::User(p.id.clone())), _ => None }); self.act(c) }
+            VK_RETURN => { let c = p.hot.and_then(|i| match &p.rows[i] { Row::It { cmd, on: true, .. } | Row::Switch { cmd, .. } | Row::Ext { cmd, .. } => Some(cmd.clone()), Row::User(p, _) => Some(Cmd::User(p.id.clone())), _ => None }); self.act(c) }
             _ => { self.close_pop(); self.land() }
         }
         self.redraw();
@@ -508,7 +520,7 @@ impl App {
         let Some(i) = self.pop_row(x, y) else { return false };
         let p = self.pop.as_ref().unwrap();
         let c = match &p.rows[i] {
-            Row::It { cmd, on: true, .. } | Row::Switch { cmd, .. } => cmd.clone(),
+            Row::It { cmd, on: true, .. } | Row::Switch { cmd, .. } | Row::Ext { cmd, .. } => cmd.clone(),
             Row::User(p, _) => Cmd::User(p.id.clone()),
             Row::Zoom => { let d = (p.r[0] + p.w - x) / self.dpi; self.run(Cmd::Zoom(if d < 46. { 1 } else if d < 96. { 0 } else if d < 136. { -1 } else { return true })); return true }
             _ => return true,
@@ -528,7 +540,7 @@ impl App {
             Cmd::Tour => return self.tour_start(),
             Cmd::User(id) => if id != self.me.id { profiles::open(&id) },
             Cmd::AddUser => profiles::open(&profiles::add()),
-            Cmd::SiteAds(h, on) => { store::edit(move |s| s.site(&h, |x| x.ads = Some(on))); self.refresh(); self.reload(false) }
+            Cmd::SiteAds(h, on) => { store::edit(move |s| s.allow(&h, !on)); self.refresh(); self.reload(false) }
             Cmd::SiteJs(h, on) => { store::edit(move |s| s.site(&h, |x| x.js = Some(on))); self.refresh(); self.reload(false) }
             Cmd::OpenPrivate(u) => window(vec![u], true, false),
             Cmd::Reopen => if let Some(u) = self.closed.pop() { self.open_tab(&u, true); },
@@ -544,6 +556,16 @@ impl App {
             Cmd::Fwd => self.go_hist(1),
             Cmd::Reload => self.reload(false),
             Cmd::Open(u) => { self.open_tab(&u, false); }
+            Cmd::Go(u) => if self.tabs[i].url == internal::HOME { self.go(i, &u) } else { self.open_tab(&u, true); },
+            Cmd::Ext(name, popup, options) => {
+                if popup.is_empty() { if options.is_empty() { self.say(&format!("{name} lavora da sola sulle pagine")) } else { self.open_tab(&options, true); } }
+                else {
+                    let b = self.right_tool(1);
+                    let mut p = POINT { x: (b[0] + b[2]) as i32, y: (b[1] + b[3] + 4. * self.dpi) as i32 };
+                    unsafe { _ = ClientToScreen(self.hwnd, &mut p) }
+                    ext::open(self.hwnd, self.tab().id, &popup, p.x, p.y, self.dpi);
+                }
+            }
             Cmd::CopyText(s) => clip_set(&s),
             Cmd::CloseTab(id) => if let Some(j) = self.by(id) { self.close(j) },
             Cmd::CloseOthers(id) => for j in (0..self.n()).rev() { if self.tabs[j].id != id { self.close(j) } },
@@ -608,6 +630,16 @@ impl App {
             "clear" => match g("w").as_str() { "history" => { store::edit(|s| s.history.clear()); store::forget_icons() } "downloads" => store::edit(|s| s.downloads.clear()), "sites" => { engine::clear_sites(); self.say("Cookie e dati dei siti cancellati") } _ => {} },
             "forget" => { let (t, x) = (g("t").parse::<u64>().unwrap_or(0), g("u")); store::edit(move |s| s.history.retain(|e| e.t != t || e.url != x)) }
             "unmark" => { let x = g("u"); store::edit(move |s| s.marks.retain(|m| m.url != x)) }
+            "allow" | "ban" => {
+                let Some(d) = shield::domain(&g("d")) else { return self.go(i, "ruprox://rules/?errore=1") };
+                let ban = u.path().contains("ban");
+                store::edit(move |s| if ban { s.banned.insert(d.clone()); } else { s.allow(&d, true) });
+            }
+            "unallow" => { let d = g("d"); store::edit(move |s| s.allow(&d, false)) }
+            "unban" => { let d = g("d"); store::edit(move |s| { s.banned.remove(&d); }) }
+            "store" => return self.run(Cmd::Go(ext::STORE.into())),
+            "manage" => return self.run(Cmd::Go(ext::MANAGE.into())),
+            "options" => { if let Some(e) = ext::list().into_iter().find(|e| e.id == g("id") && !e.options.is_empty()) { self.open_tab(&e.options, true); } return }
             "unrule" => { let h = g("h"); store::edit(move |s| { s.sites.remove(&h); }) }
             "accept" => profiles::accept_terms(),
             "profile" => { profiles::update(&g("id"), Some(&g("n")), g("c").parse().ok()); for w in wins() { if let Ok(mut a) = w.try_borrow_mut() { a.me = profiles::current() } } self.me = profiles::current() }
@@ -777,20 +809,21 @@ impl App {
             c.fill(b, 7. * k, p.acc);
             c.text(fb, &s, b[0] + (bw - gfx::measure(fb, &s)) / 2., b[1] + 0.5 * k, p.on);
         }
-        let ur = self.right_tool(2);
+        let ur = self.right_tool(3);
         if hot == Zone::Profile { c.fill(ur, 8. * k, p.raised) }
         self.face(c, [ur[0] + 5. * k, ur[1] + 5. * k, 22. * k, 22. * k], &self.me);
-        self.button(c, self.right_tool(1), Zone::Downloads, "\u{E896}", true);
+        self.button(c, self.right_tool(1), Zone::Exts, "\u{EA86}", true);
+        self.button(c, self.right_tool(2), Zone::Downloads, "\u{E896}", true);
         // Lo stesso filo delle schede segue i download in corso.
         let live = engine::LIVE.lock().unwrap().clone();
         if !live.is_empty() {
             let (got, total) = live.iter().filter(|l| l.total > 0).fold((0, 0), |a, l| (a.0 + l.got, a.1 + l.total));
-            let r = self.right_tool(1);
+            let r = self.right_tool(2);
             c.fill([r[0] + 6. * k, r[1] + r[3] - 4. * k, 20. * k, 2. * k], 1. * k, p.acc.alpha(0.22));
             c.fill([r[0] + 6. * k, r[1] + r[3] - 4. * k, 20. * k * if total > 0 { got as f32 / total as f32 } else { 1. }, 2. * k], 1. * k, p.acc);
         }
-        self.button(c, self.right_tool(3), Zone::Menu, "\u{E712}", true);
-        if update::DOT.load(std::sync::atomic::Ordering::Relaxed) { let r = self.right_tool(3); c.fill([r[0] + r[2] - 11. * k, r[1] + 5. * k, 7. * k, 7. * k], 3.5 * k, p.acc) }
+        self.button(c, self.right_tool(4), Zone::Menu, "\u{E712}", true);
+        if update::DOT.load(std::sync::atomic::Ordering::Relaxed) { let r = self.right_tool(4); c.fill([r[0] + r[2] - 11. * k, r[1] + 5. * k, 7. * k, 7. * k], 3.5 * k, p.acc) }
         let r = self.addr_box();
         c.fill(r, 8. * k, p.field);
         if self.addr_focus { c.stroke(r, 8. * k, 2. * k, p.acc) } else if hot == Zone::Addr { c.stroke(r, 8. * k, 1. * k, p.line) }
@@ -941,6 +974,11 @@ impl App {
                     self.face(c, [q[0] + 8. * k, q[1] + 6. * k, 20. * k, 20. * k], u);
                     c.text(f, &u.name, q[0] + 40. * k, q[1] + 7. * k, p.ink);
                     if *mine { self.glyph(c, [q[0] + q[2] - 32. * k, q[1], 24. * k, q[3]], "\u{E73E}", 12., p.acc) }
+                }
+                Row::Ext { icon, label, .. } => {
+                    if m.hot == Some(i) { c.fill(q, 6. * k, p.raised) }
+                    match icon { Some(g) => g.draw(c, [q[0] + 9. * k, q[1] + 7. * k, 18. * k, 18. * k]), None => self.glyph(c, [q[0] + 6. * k, q[1], 24. * k, q[3]], "\u{EA86}", 13., p.dim) }
+                    c.clip([q[0] + 40. * k, q[1], q[2] - 52. * k, q[3]], || c.text(f, label, q[0] + 40. * k, q[1] + 7. * k, p.ink));
                 }
                 Row::It { icon, label, key, on, .. } => {
                     if m.hot == Some(i) && *on { c.fill(q, 6. * k, p.raised) }

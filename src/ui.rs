@@ -3,7 +3,7 @@ use crate::edit::Edit;
 use crate::engine::{self, Answer, Talk, Ev};
 use crate::gfx::{self, Canvas, Color};
 use crate::layer::Layer;
-use crate::{internal, profiles, shield, store, theme, update};
+use crate::{ext, internal, profiles, shield, store, theme, update};
 use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplFrame};
 #[path = "chrome.rs"]
 mod chrome;
@@ -41,6 +41,8 @@ struct Tab {
     hwnd: HWND,
     /// Creazione già chiesta a Chromium.
     asked: bool,
+    /// Nata nello stile completo di Chromium: vedi `engine::full_style`.
+    full: bool,
     url: String,
     /// Ultimo indirizzo finito in cronologia.
     seen: String,
@@ -189,6 +191,7 @@ fn launch(mut urls: Vec<String>, private: bool, show: bool) {
 /// Apre una finestra; le schede oltre la prima si caricano quando vengono mostrate.
 fn window(mut urls: Vec<String>, private: bool, setup: bool) {
     let pending = if setup { std::mem::replace(&mut urls, vec!["ruprox://setup/".into()]) } else { vec![] };
+    urls.retain(|u| { let s = engine::is_store(u); if s { engine::store_window(u) } !s });
     if urls.is_empty() { urls.push(internal::HOME.into()) }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default().into();
@@ -225,6 +228,7 @@ fn reap() {
         unsafe { _ = DestroyWindow(h) };
         if private && !wins().iter().any(|a| a.borrow().private) { engine::end_private() }
     }
+    if STARTED.get() && WINS.with_borrow(|w| w.is_empty()) { engine::end_store() }
     if STARTED.get() && WINS.with_borrow(|w| w.is_empty()) && engine::open_count() == 0 { cef::quit_message_loop() }
 }
 
@@ -369,6 +373,7 @@ impl App {
     }
     fn open_tab(&mut self, url: &str, front: bool) -> usize {
         if self.setup { return self.cur }
+        if engine::is_store(url) { engine::store_window(url); return self.cur }
         let i = self.add(engine::next_id(), url);
         if front { self.switch(i) } else { self.create(i); self.place() }
         self.redraw();
@@ -379,6 +384,7 @@ impl App {
         if self.tabs[i].asked || self.tabs[i].url.starts_with("http") && shield::waiting() { return }
         self.tabs[i].asked = true;
         self.tabs[i].loading = true;
+        self.tabs[i].full = engine::full_style(&self.tabs[i].url);
         engine::create(self.tabs[i].id, self.hwnd.0 as isize, self.page_rect(), &self.tabs[i].url, self.private);
     }
     fn switch(&mut self, i: usize) {
@@ -394,6 +400,7 @@ impl App {
     }
     /// Mostra la pagina della scheda corrente e nasconde le altre.
     fn place(&self) {
+        if let Some(b) = self.web().filter(|_| !self.private) { engine::NOW.set(b.identifier()) }
         let r = self.page_rect();
         unsafe {
             for pass in 0..2 {
@@ -439,6 +446,15 @@ impl App {
         for i in (0..self.n()).rev() { self.close(i) }
     }
     fn go(&mut self, i: usize, url: &str) {
+        if engine::is_store(url) { return engine::store_window(url) }
+        // Una scheda nasce in uno stile e non può cambiarlo: se serve l'altro, se ne mette una nuova al suo posto.
+        if self.tabs[i].asked && self.tabs[i].full != engine::full_style(url) {
+            let n = self.open_tab(url, true);
+            let t = self.tabs.remove(n);
+            self.tabs.insert(i + 1, t);
+            self.cur = i + 1;
+            return self.close(i);
+        }
         let t = &mut self.tabs[i];
         if site(&t.url) != site(url) { t.icon = None }
         t.url = url.into();
@@ -492,10 +508,21 @@ impl App {
                 if !self.private { store::save_icon(&self.tabs[i].url, &png, p.as_ref().is_some_and(|p| store::pale(&p.data))) }
                 self.tabs[i].icon = p.map(Icon::new)
             }
+            Ev::Decode(j, d) => { if let Some(b) = &self.tabs[i].browser { j.decode(b, &d) } return }
+            Ev::Early(u, png, pale) => {
+                store::save_icon(&u, &png, pale);
+                // La pagina non si ricarica: chi sta scrivendo nel campo di ricerca non deve perdere nulla.
+                let (Some((d, pale)), true) = (store::icon(&u), self.tabs[i].url == internal::HOME) else { return };
+                let j = |s: &str| serde_json::to_string(s).unwrap_or_default();
+                let js = format!("document.querySelectorAll('i.fav').forEach(e=>{{if(e.dataset.h==={}){{const m=new Image;m.className={};m.alt='';m.src={};e.replaceWith(m)}}}})", j(&shield::host(&u)), j(if pale { "fav pale" } else { "fav" }), j(&d));
+                if let Some(f) = self.tabs[i].browser.as_ref().and_then(|b| b.main_frame()) { f.execute_java_script(Some(&engine::cs(&js)), None, 0) }
+                return;
+            }
             Ev::Loading(l, b, f) => {
                 let t = &mut self.tabs[i];
                 if l && !t.loading { t.failed = None; t.progress = 0. }
                 (t.loading, t.back, t.fwd) = (l, b, f);
+                if !l && !self.private && self.tabs[i].url == internal::HOME { engine::seek_icons(id, internal::no_icon()) }
                 if !l { self.fail_page(i); self.start_zoom(i); if !std::mem::replace(&mut self.tabs[i].ready, true) { self.place() } }
             }
             Ev::Progress(p) => self.tabs[i].progress = p,

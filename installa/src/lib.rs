@@ -167,6 +167,8 @@ pub fn apply(r: &Release, signed: &[u8], dir: &Path) -> Res<()> {
         return Err(format!("Non riesco a sostituire i file: {e}"));
     }
     _ = fs::remove_file(from.join("pronto.json"));
+    // L'esito del controllo precedente riguarda la versione di prima: un vecchio errore non deve restare in vista.
+    _ = fs::remove_file(dir.join("aggiornamento.txt"));
     // `remove_dir` toglie solo le cartelle rimaste vuote.
     for n in &names { if let Some(d) = Path::new(n).parent().filter(|d| !d.as_os_str().is_empty()) { _ = fs::remove_dir(from.join(d)) } }
     sweep(dir);

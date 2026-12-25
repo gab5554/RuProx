@@ -3,7 +3,7 @@ members = ["installa"]
 
 [package]
 name = "ruprox"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 authors = ["Gabriel (gabrielstudio.dev)"]
 description = "RuProx: browser scritto in Rust sul motore Chromium"

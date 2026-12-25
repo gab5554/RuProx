@@ -6,6 +6,7 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod edit;
 mod engine;
+mod ext;
 mod gfx;
 mod internal;
 mod layer;
@@ -34,8 +35,10 @@ pub unsafe extern "C" fn RunWinMain(instance: sys::HINSTANCE, _command_line: *co
     store::load();
     let s = store::get().set.clone();
     let root = store::dir().map(|d| d.join("motore"));
-    let profile = root.as_ref().map(|r| r.join("profilo"));
-    if !s.keep { if let Some(p) = &profile { _ = std::fs::remove_dir_all(p); } }
+    // Il motore accetta solo il nome che usa lui.
+    let profile = root.as_ref().map(|r| r.join("Default"));
+    // Se RuProx è già aperto questo avvio gli passa solo gli indirizzi: il profilo è in uso e non si tocca.
+    if !s.keep && !root.as_ref().is_some_and(|r| store::in_use(r)) { if let Some(p) = &profile { store::wipe(p) } }
     let path = |p: Option<&std::path::PathBuf>| p.map_or(CefString::default(), |p| CefString::from(p.to_string_lossy().as_ref()));
     let set = Settings {
         root_cache_path: path(root.as_ref()),

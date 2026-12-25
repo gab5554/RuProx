@@ -43,6 +43,10 @@ pub enum Ev {
     Title(String),
     /// Per la scheda e, in PNG, per le pagine interne.
     Icon(Option<Pixels>, Vec<u8>),
+    /// Icona scaricata, che la pagina deve ancora leggere.
+    Decode(Seek, String),
+    /// Icona di un sito non ancora aperto, per la pagina iniziale: indirizzo, PNG, se è chiara.
+    Early(String, Vec<u8>, bool),
     Loading(bool, bool, bool),
     Progress(f32),
     Status(String),
@@ -70,6 +74,12 @@ thread_local! {
     static CANCEL: RefCell<HashMap<u32, DownloadItemCallback>> = RefCell::default();
     static SHARED: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
     static PRIVATE: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
+    /// Schede non private, in ordine di nascita.
+    static ALL: RefCell<std::collections::BTreeMap<i32, Browser>> = RefCell::default();
+    /// Quella mostrata.
+    pub static NOW: Cell<i32> = const { Cell::new(0) };
+    /// Finestra del negozio delle estensioni.
+    static SHOP: RefCell<Option<Browser>> = const { RefCell::new(None) };
     pub static WAKE: Cell<fn()> = const { Cell::new(|| {}) };
     /// Scheda con un elemento a schermo intero: Esc ne esce.
     pub static FULL: Cell<bool> = const { Cell::new(false) };
@@ -81,6 +91,14 @@ pub fn pop() -> Option<(usize, Ev)> { QUEUE.with_borrow_mut(|q| q.pop_front()) }
 pub fn host_of(tab: usize) -> Option<isize> { HOST.with_borrow(|h| h.get(&tab).copied()) }
 pub fn set_host(tab: usize, h: Option<isize>) { HOST.with_borrow_mut(|m| { match h { Some(h) => m.insert(tab, h), None => m.remove(&tab) }; }) }
 pub fn open_count() -> usize { OPEN.get() }
+/// Con l'ultima finestra di RuProx si chiude anche il negozio.
+pub fn end_store() { if let Some(h) = SHOP.with_borrow(|s| s.clone()).and_then(|b| b.host()) { h.close_browser(1) } }
+/// Quante sono le schede, a che posto sta quella mostrata e il suo indirizzo.
+pub fn census() -> (usize, usize, String) {
+    ALL.with_borrow(|a| (a.len(), a.range(..NOW.get()).count(), a.get(&NOW.get()).and_then(|b| b.main_frame()).map(|f| uf(&f.url())).unwrap_or_default()))
+}
+pub fn opened() { OPEN.set(OPEN.get() + 1) }
+pub fn closed() { OPEN.set(OPEN.get().saturating_sub(1)); WAKE.get()() }
 
 fn st(s: Option<&CefString>) -> String { s.map(|s| s.to_string()).unwrap_or_default() }
 fn uf(s: &CefStringUserfree) -> String { CefString::from(s).to_string() }
@@ -169,6 +187,40 @@ wrap_browser_process_handler! {
             push(0, Ev::Launch(u, p, m));
             1
         }
+        fn default_client(&self) -> Option<Client> { Some(Stray::new(false)) }
+    }
+}
+// Finestre che un'estensione apre per conto suo: diventano schede di RuProx.
+wrap_client! {
+    struct Stray { shop: bool, }
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(StrayLife::new(self.shop)) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(StrayReq::new(self.shop)) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(Down::new(0, false)) }
+    }
+}
+wrap_life_span_handler! {
+    struct StrayLife { shop: bool, }
+    impl LifeSpanHandler {
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32, target_url: Option<&CefString>, _target_frame_name: Option<&CefString>, _target_disposition: WindowOpenDisposition, _user_gesture: i32, _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>, _extra_info: Option<&mut Option<DictionaryValue>>, _no_javascript_access: Option<&mut i32>) -> i32 {
+            push(0, Ev::Launch(vec![st(target_url)], false, false));
+            1
+        }
+        fn on_after_created(&self, browser: Option<&mut Browser>) { opened(); if self.shop { SHOP.with_borrow_mut(|s| *s = browser.cloned()) } }
+        fn on_before_close(&self, _browser: Option<&mut Browser>) { if self.shop { SHOP.with_borrow_mut(|s| *s = None) } closed() }
+    }
+}
+wrap_request_handler! {
+    struct StrayReq { shop: bool, }
+    impl RequestHandler {
+        fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: i32, _is_redirect: i32) -> i32 {
+            let u = request.map(|r| uf(&r.url())).unwrap_or_default();
+            if u.starts_with("devtools:") || u.starts_with("about:") || !frame.is_some_and(|f| f.is_main() != 0) { return 0 }
+            if self.shop && (is_store(&u) || stays(&u)) { return 0 }
+            push(0, Ev::Launch(vec![u], false, false));
+            if let Some(h) = browser.filter(|_| !self.shop).and_then(|b| b.host()) { h.close_browser(1) }
+            1
+        }
     }
 }
 fn arguments(c: &mut CommandLine) -> (Vec<String>, bool, bool) {
@@ -187,7 +239,7 @@ wrap_request_context_handler! {
     }
 }
 /// Contesto delle finestre private: vive solo in memoria, finché ne resta aperta una.
-fn context(private: bool) -> Option<RequestContext> {
+pub fn context(private: bool) -> Option<RequestContext> {
     if !private { return SHARED.with_borrow_mut(|s| { if s.is_none() { *s = request_context_cef_create_context_shared(request_context_get_global_context().as_mut(), Some(&mut Workers::new())) } s.clone() }).or_else(request_context_get_global_context) }
     let new = PRIVATE.with_borrow(|p| p.is_none());
     let c = PRIVATE.with_borrow_mut(|p| {
@@ -242,25 +294,36 @@ pub fn clear_sites() {
     }
 }
 
-fn style() -> RuntimeStyle { if std::env::var("RUPROX_STILE").is_ok_and(|s| s == "chrome") { RuntimeStyle::CHROME } else { RuntimeStyle::ALLOY } }
-fn view_info(parent: isize, r: [i32; 4]) -> WindowInfo {
-    WindowInfo { runtime_style: style(), ..Default::default() }.set_as_child(sys::HWND(parent as _), &Rect { x: r[0], y: r[1], width: r[2], height: r[3] })
+/// Dal negozio si passa per gli accessi e i consensi di Google e poi si torna indietro.
+fn stays(url: &str) -> bool { let h = shield::host(url); h == "google.com" || h.ends_with(".google.com") || url.starts_with("about:") }
+pub fn is_store(url: &str) -> bool { url.starts_with("https://chromewebstore.google.com/") }
+/// Il negozio vuole una finestra intera di Chromium: a installazione finita mostra un avviso appeso alla
+/// barra di Chrome, e dove quella barra non c'è il motore cade.
+pub fn store_window(url: &str) {
+    if let Some(b) = SHOP.with_borrow(|s| s.clone()) { if let Some(f) = b.main_frame() { f.load_url(Some(&cs(url))) } return if let Some(h) = b.host() { h.set_focus(1) } }
+    let w = WindowInfo { runtime_style: RuntimeStyle::CHROME, ..Default::default() }.set_as_popup(Default::default(), "Chrome Web Store");
+    browser_host_create_browser(Some(&w), Some(&mut Stray::new(true)), Some(&cs(url)), Some(&view_settings()), None, context(false).as_mut());
+}
+/// L'elenco delle estensioni di Chromium esiste solo nello stile completo.
+pub fn full_style(url: &str) -> bool { url.starts_with("chrome://") || std::env::var("RUPROX_STILE").is_ok_and(|s| s == "chrome") }
+pub fn view_info(parent: isize, r: [i32; 4], full: bool) -> WindowInfo {
+    WindowInfo { runtime_style: if full { RuntimeStyle::CHROME } else { RuntimeStyle::ALLOY }, ..Default::default() }.set_as_child(sys::HWND(parent as _), &Rect { x: r[0], y: r[1], width: r[2], height: r[3] })
 }
 // Bianco come in ogni browser: molti siti lo danno per scontato e scrivono in nero.
 fn view_settings() -> BrowserSettings { BrowserSettings { background_color: 0xffff_ffff, ..Default::default() } }
 pub fn create(tab: usize, parent: isize, r: [i32; 4], url: &str, private: bool) {
-    let mut c = View::new(tab, private);
-    browser_host_create_browser(Some(&view_info(parent, r)), Some(&mut c), Some(&cs(url)), Some(&view_settings()), None, context(private).as_mut());
+    let mut c = View::new(tab, private, full_style(url));
+    browser_host_create_browser(Some(&view_info(parent, r, full_style(url))), Some(&mut c), Some(&cs(url)), Some(&view_settings()), None, context(private).as_mut());
 }
 
 // ---------- scheda ----------
 wrap_client! {
-    struct View { tab: usize, private: bool, }
+    struct View { tab: usize, private: bool, full: bool, }
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Display::new(self.tab)) }
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Life::new(self.tab, self.private)) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Life::new(self.tab, self.private, self.full)) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.tab)) }
-        fn request_handler(&self) -> Option<RequestHandler> { Some(Req::new(self.tab)) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(Req::new(self.tab, self.full)) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(Down::new(self.tab, self.private)) }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Perms::new(self.tab)) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Talks::new(self.tab)) }
@@ -293,40 +356,131 @@ wrap_download_image_callback! {
     struct Fav { tab: usize, }
     impl DownloadImageCallback {
         fn on_download_image_finished(&self, _image_url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
-            // CEF rifiuta la richiesta se non ha dove scrivere le misure.
-            let png = image.as_ref().and_then(|i| i.as_png(1., 1, Some(&mut 0), Some(&mut 0))).map(|b| { let mut d = vec![0u8; b.size()]; b.data(Some(&mut d), 0); d }).unwrap_or_default();
-            let p = image.and_then(|i| {
-                let (mut w, mut h) = (0, 0);
-                let b = i.as_bitmap(1., ColorType::BGRA_8888, AlphaType::PREMULTIPLIED, Some(&mut w), Some(&mut h))?;
-                let mut data = vec![0u8; b.size()];
-                b.data(Some(&mut data), 0);
-                (w > 0 && h > 0 && data.len() >= (w * h * 4) as usize).then_some(Pixels { w: w as u32, h: h as u32, data })
-            });
+            let (p, png) = image.map_or((None, vec![]), |i| (pixels(i), to_png(i)));
             push(self.tab, Ev::Icon(p, png));
         }
     }
 }
+fn to_png(i: &Image) -> Vec<u8> {
+    // CEF rifiuta la richiesta se non ha dove scrivere le misure.
+    i.as_png(1., 1, Some(&mut 0), Some(&mut 0)).map(|b| { let mut d = vec![0u8; b.size()]; b.data(Some(&mut d), 0); d }).unwrap_or_default()
+}
+fn pixels(i: &Image) -> Option<Pixels> {
+    let (mut w, mut h) = (0, 0);
+    let b = i.as_bitmap(1., ColorType::BGRA_8888, AlphaType::PREMULTIPLIED, Some(&mut w), Some(&mut h))?;
+    let mut data = vec![0u8; b.size()];
+    b.data(Some(&mut data), 0);
+    (w > 0 && h > 0 && data.len() >= (w * h * 4) as usize).then_some(Pixels { w: w as u32, h: h as u32, data })
+}
+/// Un'immagine PNG dal disco, per il menu delle estensioni.
+pub fn picture(p: &std::path::Path) -> Option<Pixels> {
+    let (b, i) = (std::fs::read(p).ok()?, image_create()?);
+    if i.add_png(1., Some(&b)) == 0 { return None }
+    pixels(&i)
+}
+// ---------- icone dei siti non ancora aperti ----------
+/// Chiede l'icona a ogni sito, una volta per avvio e senza cookie.
+pub fn seek_icons(tab: usize, urls: Vec<String>) {
+    thread_local!(static ASKED: RefCell<std::collections::HashSet<String>> = RefCell::default());
+    for u in urls { if u.starts_with("http") && ASKED.with_borrow_mut(|a| a.insert(shield::host(&u))) { Seek { tab, url: u, step: 0 }.next(None) } }
+}
+/// Passi: 0 l'icona al posto solito, 1 la pagina del sito, 2 l'icona che la pagina dichiara.
+#[derive(Clone)]
+pub struct Seek { tab: usize, url: String, step: u8 }
+impl Seek {
+    pub fn decode(self, b: &Browser, data: &str) { if let Some(h) = b.host() { h.download_image(Some(&cs(data)), 1, 64, 0, Some(&mut Early::new(self))) } }
+    fn next(self, icon: Option<String>) {
+        let u = match self.step { 0 => url::Url::parse(&self.url).ok().and_then(|p| p.join("/favicon.ico").ok()).map(String::from), 1 => Some(self.url.clone()), _ => icon };
+        let (Some(u), Some(mut r)) = (u, request_create()) else { return };
+        r.set_url(Some(&cs(&u)));
+        r.set_method(Some(&cs("GET")));
+        urlrequest_create(Some(&mut r), Some(&mut Look::new(self, Default::default())), request_context_get_global_context().as_mut());
+    }
+    fn missed(self) { if self.step == 0 { Seek { step: 1, ..self }.next(None) } }
+}
+wrap_urlrequest_client! {
+    struct Look { job: Seek, buf: std::sync::Arc<Mutex<Vec<u8>>>, }
+    impl UrlrequestClient {
+        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
+            let mut b = self.buf.lock().unwrap();
+            // Chromium garantisce `data_length` byte leggibili. Le icone stanno in testa alla pagina.
+            if !data.is_null() && b.len() < 1_000_000 { b.extend_from_slice(unsafe { std::slice::from_raw_parts(data, data_length) }) }
+        }
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            use base64::Engine as _;
+            let b = std::mem::take(&mut *self.buf.lock().unwrap());
+            let j = self.job.clone();
+            let ok = request.is_some_and(|r| r.request_status() == UrlrequestStatus::SUCCESS && r.response().is_some_and(|p| p.status() == 200));
+            if j.step == 1 { return if let Some(i) = link_icon(&String::from_utf8_lossy(&b), &j.url) { Seek { step: 2, ..j }.next(Some(i)) } }
+            if !ok || b.is_empty() || b.trim_ascii_start().starts_with(b"<") { return j.missed() }
+            // A leggere l'immagine è la pagina, nel suo processo isolato: le pagine interne accettano solo immagini `data:`.
+            let u = format!("data:image/x-icon;base64,{}", base64::engine::general_purpose::STANDARD.encode(&b));
+            push(j.tab, Ev::Decode(j, u));
+        }
+    }
+}
+wrap_download_image_callback! {
+    struct Early { job: Seek, }
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _image_url: Option<&CefString>, _http_status_code: i32, image: Option<&mut Image>) {
+            let (p, png) = image.map_or((None, vec![]), |i| (pixels(i), to_png(i)));
+            match p { Some(p) if !png.is_empty() => push(self.job.tab, Ev::Early(self.job.url.clone(), png, store::pale(&p.data))), _ => self.job.clone().missed() }
+        }
+    }
+}
+/// L'icona dichiarata da una pagina con `<link rel=icon>`; le immagini vettoriali il motore non le converte.
+fn link_icon(html: &str, base: &str) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for t in html.split("<link").skip(1) {
+        let t = &t[..t.find('>').unwrap_or(t.len())];
+        let at = |k: &str| { let v = t.split_once(&format!(" {k}="))?.1; let q = v.chars().next()?; Some(if q == '"' || q == '\'' { v[1..].split(q).next()? } else { v.split_whitespace().next()?.trim_end_matches('/') }) };
+        let (Some(rel), Some(href)) = (at("rel"), at("href")) else { continue };
+        let n = match rel.to_lowercase().as_str() { "icon" | "shortcut icon" => 2, r if r.starts_with("apple-touch-icon") => 1, _ => continue };
+        if href.split('?').next().is_some_and(|h| h.ends_with(".svg")) || href.starts_with("data:") || best.as_ref().is_some_and(|b| b.0 >= n) { continue }
+        if let Ok(u) = url::Url::parse(base).and_then(|b| b.join(&href.replace("&amp;", "&"))) { if u.scheme().starts_with("http") { best = Some((n, u.into())) } }
+    }
+    best.map(|b| b.1)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn icona_nella_pagina() {
+        let h = r#"<link rel="stylesheet" href="/a.css"><link rel="apple-touch-icon" href="/t.png"><link rel="icon" type="image/svg+xml" href="/i.svg"><link href='i.png?a=1&amp;b=2' rel='Shortcut Icon'>"#;
+        assert_eq!(link_icon(h, "https://a.it/x/").as_deref(), Some("https://a.it/x/i.png?a=1&b=2"));
+        assert_eq!(link_icon("<link rel=icon href=//b.it/i.ico>", "https://a.it/").as_deref(), Some("https://b.it/i.ico"));
+        assert_eq!(link_icon("<link rel=\"mask-icon\" href=\"/m.png\">", "https://a.it/"), None);
+    }
+    #[test]
+    fn stile_delle_schede() {
+        assert!(full_style("chrome://extensions/") && is_store("https://chromewebstore.google.com/detail/x") && !full_style("https://www.google.com/") && !full_style("chrome-extension://a/p.html"));
+        assert!(stays("https://consent.google.com/ml") && !stays("https://google.com.finto.it/") && !stays("ruprox://home/"));
+    }
+}
 wrap_life_span_handler! {
-    struct Life { tab: usize, private: bool, }
+    struct Life { tab: usize, private: bool, full: bool, }
     impl LifeSpanHandler {
-        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32, _target_url: Option<&CefString>, _target_frame_name: Option<&CefString>, target_disposition: WindowOpenDisposition, user_gesture: i32, _popup_features: Option<&PopupFeatures>, window_info: Option<&mut WindowInfo>, client: Option<&mut Option<Client>>, settings: Option<&mut BrowserSettings>, _extra_info: Option<&mut Option<DictionaryValue>>, _no_javascript_access: Option<&mut i32>) -> i32 {
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32, target_url: Option<&CefString>, _target_frame_name: Option<&CefString>, target_disposition: WindowOpenDisposition, user_gesture: i32, _popup_features: Option<&PopupFeatures>, window_info: Option<&mut WindowInfo>, client: Option<&mut Option<Client>>, settings: Option<&mut BrowserSettings>, _extra_info: Option<&mut Option<DictionaryValue>>, _no_javascript_access: Option<&mut i32>) -> i32 {
             let (Some(parent), Some(w), Some(c)) = (host_of(self.tab), window_info, client) else { return 1 };
             if user_gesture == 0 { push(self.tab, Ev::Blocked); return 1 }
+            let u = st(target_url);
+            // Tra i due stili non si può conservare il legame con chi apre.
+            if self.full || full_style(&u) || is_store(&u) { push(self.tab, Ev::Open(u, target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB)); return 1 }
             let id = next_id();
             set_host(id, Some(parent));
-            *w = view_info(parent, [0, 0, 16, 16]);
-            *c = Some(View::new(id, self.private));
+            *w = view_info(parent, [0, 0, 16, 16], false);
+            *c = Some(View::new(id, self.private, false));
             if let Some(s) = settings { *s = view_settings() }
             push(self.tab, Ev::Popup(id, target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB));
             0
         }
         fn on_after_created(&self, browser: Option<&mut Browser>) {
-            OPEN.set(OPEN.get() + 1);
-            if let Some(b) = browser { shield::watch(self.tab, b); push(self.tab, Ev::Created(b.clone())) }
+            opened();
+            if let Some(b) = browser { if !self.private { ALL.with_borrow_mut(|a| a.insert(b.identifier(), b.clone())); } shield::watch(self.tab, b); push(self.tab, Ev::Created(b.clone())) }
         }
         // La finestra della scheda la distrugge l'interfaccia: altrimenti Chromium chiuderebbe quella principale.
-        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 { push(self.tab, Ev::Close); 1 }
-        fn on_before_close(&self, browser: Option<&mut Browser>) { if let Some(b) = browser { shield::unwatch(b) } shield::forget(self.tab); OPEN.set(OPEN.get().saturating_sub(1)); WAKE.get()() }
+        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 { if self.full { return 0 } push(self.tab, Ev::Close); 1 }
+        fn on_before_close(&self, browser: Option<&mut Browser>) { if let Some(b) = browser { ALL.with_borrow_mut(|a| a.remove(&b.identifier())); shield::unwatch(b) } shield::forget(self.tab); if self.full { push(self.tab, Ev::Close) } closed() }
     }
 }
 wrap_load_handler! {
@@ -339,7 +493,7 @@ wrap_load_handler! {
     }
 }
 wrap_request_handler! {
-    struct Req { tab: usize, }
+    struct Req { tab: usize, full: bool, }
     impl RequestHandler {
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>, is_navigation: i32, is_download: i32, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>) -> Option<ResourceRequestHandler> {
             let main = request.as_ref().is_some_and(|r| is_navigation != 0 && r.resource_type() == ResourceType::MAIN_FRAME);
@@ -347,6 +501,9 @@ wrap_request_handler! {
         }
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: i32, _is_redirect: i32) -> i32 {
             let u = request.map(|r| uf(&r.url())).unwrap_or_default();
+            // Le pagine delle estensioni vogliono lo stile completo, tutte le altre no: si passa a una scheda dell'altro tipo.
+            if frame.as_ref().is_some_and(|f| f.is_main() != 0) && is_store(&u) || self.full != full_style(&u) && !u.starts_with("about:") { push(self.tab, Ev::Open(u, true)); return 1 }
+            if u.starts_with("ruprox://extensions") { crate::ext::refresh() }
             if !u.starts_with("ruprox://do/") { if let (Some(b), true) = (browser, frame.is_some_and(|f| f.is_main() != 0)) { shield::visit(self.tab, b, &u) } return 0 }
             // Le azioni valgono solo se partono da una pagina interna.
             if frame.is_some_and(|f| f.is_main() != 0 && uf(&f.url()).starts_with("ruprox://")) { push(self.tab, Ev::Do(u)) }
@@ -366,6 +523,14 @@ wrap_download_handler! {
         fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _request_method: Option<&CefString>) -> i32 { 1 }
         fn on_before_download(&self, _browser: Option<&mut Browser>, download_item: Option<&mut DownloadItem>, suggested_name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
             let (Some(d), Some(c)) = (download_item, callback) else { return 0 };
+            // Un'estensione dal negozio la installa il motore: non è un file dell'utente. Senza rispondere noi
+            // comparirebbe il riquadro dei download di Chrome, che senza la sua barra fa cadere il motore.
+            if self.tab == 0 && uf(&d.mime_type()) == "application/x-chrome-extension" {
+                let Some(p) = store::dir().map(|p| p.join("motore").join("Webstore Downloads")) else { return 0 };
+                _ = std::fs::create_dir_all(&p);
+                c.cont(Some(&cs(&p.join(format!("{}.crx", store::now())).to_string_lossy())), 0);
+                return 1;
+            }
             let path = free_path(&st(suggested_name));
             LIVE.lock().unwrap().push(Live { id: d.id(), path: path.clone(), got: 0, total: d.total_bytes(), speed: 0, private: self.private });
             c.cont(Some(&cs(&path)), 0);
@@ -376,11 +541,11 @@ wrap_download_handler! {
             let Some(d) = download_item else { return };
             let id = d.id();
             let (done, dead) = (d.is_complete() != 0, d.is_canceled() != 0 || d.is_interrupted() != 0);
-            if let Some(c) = callback { CANCEL.with_borrow_mut(|m| m.insert(id, c.clone())); }
             let mut note = None;
             {
                 let mut v = LIVE.lock().unwrap();
                 let Some(i) = v.iter().position(|l| l.id == id) else { return };
+                if let Some(c) = callback { CANCEL.with_borrow_mut(|m| m.insert(id, c.clone())); }
                 (v[i].got, v[i].total, v[i].speed) = (d.received_bytes(), d.total_bytes(), d.current_speed());
                 if done || dead {
                     let l = v.remove(i);

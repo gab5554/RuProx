@@ -1,7 +1,7 @@
 //! Pagine interne `ruprox://`. Le azioni sono collegamenti `ruprox://do/...` accettati solo da qui.
 use crate::engine::LIVE;
 use crate::store::{self, Entry};
-use crate::{profiles, shield, theme, update};
+use crate::{ext, profiles, shield, theme, update};
 
 pub const HOME: &str = "ruprox://home/";
 /// Una sola scala di grigi per tema e un accento.
@@ -96,7 +96,7 @@ fn looks(go: &str) -> String {
 }
 fn doc(title: &str, style: &str, body: &str) -> String { format!("<!doctype html><html lang=it><meta charset=utf-8><title>{title}</title><style>{}{style}</style>{body}", css()) }
 fn shell(at: &str, title: &str, body: &str) -> String {
-    let nav: String = [("settings", "Impostazioni"), ("profiles", "Profili"), ("bookmarks", "Preferiti"), ("history", "Cronologia"), ("downloads", "Download"), ("about", "Informazioni")].iter().map(|(u, n)| format!("<a class='{}' href='ruprox://{u}/'>{n}</a>", if *u == at { "on" } else { "" })).collect();
+    let nav: String = [("settings", "Impostazioni"), ("profiles", "Profili"), ("bookmarks", "Preferiti"), ("history", "Cronologia"), ("downloads", "Download"), ("extensions", "Estensioni"), ("rules", "Siti e annunci"), ("about", "Informazioni")].iter().map(|(u, n)| format!("<a class='{}' href='ruprox://{u}/'>{n}</a>", if *u == at { "on" } else { "" })).collect();
     let me = profiles::current();
     doc(title, "", &format!("<div class=shell><nav class=side><div class=who>{}{}</div>{nav}</nav><main class=body>{body}</main></div>", face(&me), escape(&me.name)))
 }
@@ -127,6 +127,8 @@ pub fn page(url: &str, private: bool) -> Option<String> {
         "home" => if private { private_home() } else { home() },
         "settings" => settings(),
         "history" => history(),
+        "rules" => rules(!q("errore").is_empty()),
+        "extensions" => if private { shell("extensions", "Estensioni", "<h1>Estensioni</h1><p class=dim>Nelle finestre private le estensioni sono spente</p>") } else { extensions() },
         "setup" => setup(q("p").parse().unwrap_or(1)),
         "profiles" => people(&q("elimina"), &q("errore")),
         "about" => about(),
@@ -168,7 +170,41 @@ fn private_home() -> String {
 pub fn thousands(n: u64) -> String { let s = n.to_string(); s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(".") }
 /// L'icona del sito o, se non è ancora nota, la sua iniziale.
 fn sign(url: &str, name: &str) -> String {
-    match store::icon(url) { Some((d, pale)) => format!("<img class='fav{}' src='{d}' alt=''>", if pale { " pale" } else { "" }), None => format!("<i class=fav>{}</i>", escape(&name.chars().next().unwrap_or(' ').to_uppercase().to_string())) }
+    match store::icon(url) { Some((d, pale)) => format!("<img class='fav{}' src='{d}' alt=''>", if pale { " pale" } else { "" }), None => format!("<i class=fav data-h=\"{}\">{}</i>", escape(&shield::host(url)), escape(&name.chars().next().unwrap_or(' ').to_uppercase().to_string())) }
+}
+const START: [(&str, &str); 4] = [("YouTube", "https://www.youtube.com/"), ("Gmail", "https://mail.google.com/"), ("Wikipedia", "https://it.wikipedia.org/"), ("Google Maps", "https://www.google.com/maps")];
+/// Siti della pagina iniziale di cui manca l'icona.
+pub fn no_icon() -> Vec<String> {
+    let mut v: Vec<String> = {
+        let g = store::get();
+        if !g.set.history { return vec![] }
+        let top = g.top(8);
+        let start = START.iter().filter(|_| top.is_empty()).map(|s| s.1.to_string());
+        top.iter().map(|t| t.1.clone()).chain(start).chain(g.marks.iter().rev().take(8).map(|m| m.url.clone())).chain(g.history.iter().rev().take(12).map(|e| e.url.clone())).collect()
+    };
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|u| seen.insert(shield::host(u)) && store::icon(u).is_none());
+    v
+}
+/// Le due liste dell'utente: dove gli annunci passano e che cosa non passa mai.
+fn rules(bad: bool) -> String {
+    let (allow, ban): (Vec<String>, Vec<String>) = { let g = store::get(); (g.sites.iter().filter(|s| s.1.ads == Some(false)).map(|s| s.0.clone()).collect(), g.banned.iter().cloned().collect()) };
+    let card = |title: &str, hint: &str, act: &str, l: &[String], none: &str| {
+        let rows: String = l.iter().map(|d| format!("<div class=item>{}<a class=t>{}</a><a class=x href='ruprox://do/un{act}?d={}'>Togli</a></div>", sign(&format!("https://{d}/"), d), escape(d), enc(d))).collect();
+        format!("<h2>{title}</h2><p class=dim style='margin-bottom:12px;max-width:640px'>{hint}</p><form action='ruprox://do/{act}' style='display:flex;gap:8px;margin:0 0 12px'><input name=d required autocomplete=off placeholder='esempio.it' aria-label='{title}' style='width:320px'><button class=btn>Aggiungi</button></form><div class=card>{}</div>", if rows.is_empty() { format!("<div class=empty>{none}</div>") } else { rows })
+    };
+    let err = if bad { "<p class=card style='padding:12px 20px'>Scrivi un dominio, per esempio sito.it</p>" } else { "" };
+    let off = if store::get().set.ads { "" } else { "<p class=card style='padding:12px 20px'>Il blocco degli annunci è spento per tutti i siti: ora vale solo l'elenco dei bloccati</p>" };
+    shell("rules", "Siti e annunci", &format!("<h1>Siti e annunci</h1>{err}{off}{}{}",
+        card("Consentiti", "Su questi siti e sui loro sottodomini RuProx lascia passare annunci e tracciatori", "allow", &allow, "Nessun sito. Puoi aggiungerli anche dallo scudo"),
+        card("Bloccati", "Ciò che arriva da questi domini è fermato su ogni altro sito, anche se consentito. Se apri tu uno di questi siti, si vede normalmente", "ban", &ban, "Nessun dominio")))
+}
+fn extensions() -> String {
+    let l: String = ext::known().iter().map(|e| {
+        let pic = e.icon.as_ref().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))).and_then(|p| std::fs::read(p).ok()).map_or_else(|| format!("<i class=fav>{}</i>", escape(&e.name.chars().next().unwrap_or(' ').to_uppercase().to_string())), |b| { use base64::Engine as _; format!("<img class=fav alt='' src='data:image/png;base64,{}'>", base64::engine::general_purpose::STANDARD.encode(b)) });
+        format!("<div class=item>{pic}<a class=t>{}</a>{}</div>", escape(&e.name), if e.options.is_empty() { String::new() } else { format!("<a class=x href='ruprox://do/options?id={}'>Opzioni</a>", enc(&e.id)) })
+    }).collect();
+    shell("extensions", "Estensioni", &format!("<div class=top><h1>Estensioni</h1><a class=btn href='ruprox://do/manage'>Spegni o rimuovi</a><a class='btn main' href='ruprox://do/store'>Chrome Web Store</a></div><div class=card>{}</div><p class=dim style='max-width:640px'>Le usi dal pulsante accanto allo scudo. Un'estensione può leggere e cambiare le pagine che apri: installa solo quelle di cui ti fidi. Nelle finestre private sono spente. Alcune, come quelle che gestiscono le schede, possono funzionare solo in parte.</p>", if l.is_empty() { "<div class=empty>Nessuna estensione accesa</div>".into() } else { l }))
 }
 fn home() -> String {
     let (engine, top, marks, last, total) = { let g = store::get(); (g.set.engine.clone(), g.top(8), g.marks.clone(), g.history.iter().rev().take(40).cloned().collect::<Vec<_>>(), g.blocked + shield::fresh()) };
@@ -177,7 +213,7 @@ fn home() -> String {
     let grid = |t: &str, l: String| format!("<section><h2>{t}</h2><div class=grid>{l}</div></section>");
     let mut left = String::new();
     if !marks.is_empty() { left += &grid("Preferiti", marks.iter().rev().take(8).map(|e| tile(&e.title, &e.url)).collect()) }
-    left += &if top.is_empty() { grid("Per iniziare", [("YouTube", "https://www.youtube.com/"), ("Gmail", "https://mail.google.com/"), ("Wikipedia", "https://it.wikipedia.org/"), ("Google Maps", "https://www.google.com/maps")].iter().map(|e| tile(e.0, e.1)).collect()) } else { grid("Più visitati", top.iter().map(|e| tile(&e.0, &e.1)).collect()) };
+    left += &if top.is_empty() { grid("Per iniziare", START.iter().map(|e| tile(e.0, e.1)).collect()) } else { grid("Più visitati", top.iter().map(|e| tile(&e.0, &e.1)).collect()) };
     let mut seen = std::collections::HashSet::new();
     let recent: String = last.iter().filter(|e| seen.insert(if e.title.is_empty() { e.url.clone() } else { format!("{} {}", host(&e.url), e.title) })).take(6).map(|e| format!("<a href=\"{}\">{}<div><span>{}</span><em>{}</em></div></a>", escape(&e.url), sign(&e.url, &host(&e.url)), escape(if e.title.is_empty() { &e.url } else { &e.title }), escape(&host(&e.url)))).collect();
     let right = format!("<aside>{}<div class=card id=stop><strong>{}</strong><p>annunci e tracciatori fermati in questo profilo</p><a href='ruprox://settings/#protezione'>Protezione</a></div></aside>", if recent.is_empty() { String::new() } else { format!("<h2>Riprendi da qui</h2><div class='card last'>{recent}</div>") }, thousands(total));
@@ -321,6 +357,7 @@ fn settings() -> String {
             row("Blocca annunci e tracciatori", &filters, &switch("ads", s.ads)),
             row("Blocca i cookie di altri siti", "Se un accesso con un altro account non riesce, prova a spegnerlo", &switch("cookies", s.cookies)),
             row("JavaScript", "Senza, molti siti non funzionano. Vale dalla prossima pagina", &switch("js", s.js)),
+            row("Siti consentiti e bloccati", "I tuoi elenchi", "<a class=btn href='ruprox://rules/'>Apri</a>"),
             rules.iter().map(|(h, s)| { let mut v = vec![]; if s.ads == Some(false) { v.push("annunci consentiti") } match s.js { Some(true) => v.push("JavaScript acceso"), Some(false) => v.push("JavaScript spento"), _ => {} } row(&escape(h), &v.join(", "), &format!("<a class=btn href='ruprox://do/unrule?h={}'>Togli</a>", enc(h))) }).collect(),
         ]),
         card("Privacy", &[
@@ -354,7 +391,7 @@ pub fn error_css() -> String { css() }
 /// Testo della barra indirizzi: indirizzo oppure ricerca.
 pub fn to_url(s: &str) -> String {
     let s = s.trim();
-    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("view-source:") || s.starts_with("chrome://") || s.starts_with("file:///") || s.starts_with("about:") || s.starts_with("data:") { return s.into() }
+    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("view-source:") || s.starts_with("chrome://") || s.starts_with("chrome-extension://") || s.starts_with("file:///") || s.starts_with("about:") || s.starts_with("data:") { return s.into() }
     if let Some(p) = s.strip_prefix("ruprox:") { let p = p.trim_matches('/'); return if p.starts_with("do") { HOME.into() } else { format!("ruprox://{p}/") } }
     let host = s.split(['/', '?', '#']).next().unwrap_or("");
     let name = host.split(':').next().unwrap_or("");

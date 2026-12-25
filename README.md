@@ -8,7 +8,8 @@ Non usa WebView2, Edge o Chrome installati.
 Realizzato da Gabriel, [gabrielstudio.dev](https://gabrielstudio.dev/).
 
 - **Profili**: ognuno ha una propria cartella e un proprio processo, quindi account Google, cookie, cronologia e preferiti separati.
-- **Protezione**: annunci e tracciatori fermati con la libreria [`adblock`](https://github.com/brave/adblock-rust) di Brave e i filtri di EasyList, uBlock Origin, HaGeZi e Peter Lowe; cookie di altri siti bloccati; eccezioni per sito dallo scudo.
+- **Protezione**: annunci e tracciatori fermati con la libreria [`adblock`](https://github.com/brave/adblock-rust) di Brave e i filtri di EasyList, uBlock Origin, HaGeZi e Peter Lowe; cookie di altri siti bloccati; elenchi dei siti consentiti e dei domini sempre bloccati.
+- **Estensioni**: dal Chrome Web Store, che si apre in una finestra a parte. Quelle che gestiscono le schede funzionano solo in parte; nelle finestre private sono spente.
 - **JavaScript** acceso o spento, ovunque o su un solo sito.
 - **Sei temi**, chiari e scuri, configurazione al primo avvio e giro guidato.
 
@@ -75,7 +76,7 @@ In `assets`: `logo.py` rigenera le icone, `licenze.py` l'elenco delle licenze Ru
 - Google può bloccare l'accesso dai browser basati su CEF.
 - Il blocco degli annunci non arriva con gli script dentro i riquadri di altri siti, e dipende dagli elenchi: YouTube cambia spesso e può tornare a mostrarne.
 - Spegnere JavaScript su un solo sito vale per le porte normali (80 e 443).
-- Nessun gestore di password, nessuna estensione, nessuna finestra per l'autenticazione HTTP.
+- Nessun gestore di password, nessuna finestra per l'autenticazione HTTP.
 
 ## Diagnostica
 
