@@ -19,6 +19,28 @@ mod update;
 
 use cef::*;
 
+/// Da freddo Windows caricherebbe il motore a pezzetti sparsi: leggerlo in fila lo porta in memoria molto prima.
+fn warm() {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    let Some(p) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("libcef.dll"))) else { return };
+    // 0x08000000: lettura in fila.
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).custom_flags(0x0800_0000).open(p) else { return };
+    let mut b = vec![0u8; 1 << 20];
+    while f.read(&mut b).is_ok_and(|n| n > 0) {}
+    tempo("motore letto");
+}
+/// Con RUPROX_TEMPI=<file> scrive quanto tempo è passato dalla creazione del processo.
+pub(crate) fn tempo(cosa: &str) {
+    use std::io::Write;
+    let Some(f) = std::env::var_os("RUPROX_TEMPI") else { return };
+    let mut a = [windows::Win32::Foundation::FILETIME::default(); 4];
+    let n;
+    let [c, e, k, u] = &mut a;
+    unsafe { _ = windows::Win32::System::Threading::GetProcessTimes(windows::Win32::System::Threading::GetCurrentProcess(), c, e, k, u); n = windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() }
+    let v = |t: windows::Win32::Foundation::FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000;
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { _ = writeln!(f, "{:>6} ms {cosa}", v(n).saturating_sub(v(a[0]))) }
+}
+
 /// # Safety
 /// La chiama l'avviatore di CEF, con puntatori validi per tutta la durata del processo.
 #[unsafe(no_mangle)]
@@ -29,6 +51,8 @@ pub unsafe extern "C" fn RunWinMain(instance: sys::HINSTANCE, _command_line: *co
     let code = execute_process(Some(&args), Some(&mut app), sandbox);
     // I processi figli (pagine, scheda video, rete) finiscono qui.
     if code >= 0 { return code }
+    tempo("processo");
+    if std::env::var_os("RUPROX_SENZA_LETTURA").is_none() { _ = std::thread::Builder::new().spawn(warm); }
     // Il motore cerca i propri file accanto all'eseguibile.
     profiles::choose();
     ui::prepare();
@@ -52,13 +76,17 @@ pub unsafe extern "C" fn RunWinMain(instance: sys::HINSTANCE, _command_line: *co
         remote_debugging_port: std::env::var("RUPROX_PORTA").ok().and_then(|p| p.parse().ok()).unwrap_or(0),
         ..Default::default()
     };
+    tempo("dati letti");
     // Se RuProx è già aperto, l'altra istanza riceve la richiesta e questa termina.
     if initialize(Some(&args), Some(&set), Some(&mut app), sandbox) != 1 { return get_exit_code() }
+    tempo("motore pronto");
     run_message_loop();
+    tempo("ultima finestra chiusa");
     store::save();
     ui::finish();
     engine::end();
     shutdown();
+    tempo("motore spento");
     store::save();
     update::leave();
     0

@@ -162,9 +162,19 @@ wrap_scheme_handler_factory! {
 }
 
 // ---------- processo ----------
+/// Funzioni di Chromium che non possono funzionare senza la finestra di Chrome.
+const OFF: &str = "FedCm";
 wrap_app! {
     pub struct RuProxApp;
     impl App {
+        /// "Accedi con" del browser (FedCM) apre un riquadro appeso alla finestra di Chrome: qui non c'è e il motore cade.
+        /// Spento, i siti usano il loro accesso normale.
+        fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            let Some(c) = command_line.filter(|_| st(process_type).is_empty()) else { return };
+            let k = cs("disable-features");
+            let v = uf(&c.switch_value(Some(&k)));
+            c.append_switch_with_value(Some(&k), Some(&cs(&if v.is_empty() { OFF.into() } else { format!("{v},{OFF}") })));
+        }
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             // Isolato: nessun sito può aprire o incorniciare una pagina interna.
             if let Some(r) = registrar { r.add_custom_scheme(Some(&cs("ruprox")), 1 | 4 | 8); }
@@ -176,6 +186,7 @@ wrap_browser_process_handler! {
     struct Process;
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
+            crate::tempo("contesto");
             register_scheme_handler_factory(Some(&cs("ruprox")), None, Some(&mut Pages::new(false)));
             theme();
             let c = command_line_get_global();
@@ -254,7 +265,10 @@ pub fn context(private: bool) -> Option<RequestContext> {
     c
 }
 pub fn end_private() { PRIVATE.with_borrow_mut(|p| *p = None) }
-pub fn end() { end_private(); SHARED.with_borrow_mut(|p| *p = None) }
+/// Il motore si sta spegnendo: una richiesta di rete nata adesso lo farebbe cadere.
+static OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn over() -> bool { OVER.load(std::sync::atomic::Ordering::Acquire) }
+pub fn end() { OVER.store(true, std::sync::atomic::Ordering::Release); end_private(); SHARED.with_borrow_mut(|p| *p = None) }
 /// Tema, cookie e JavaScript per i siti, secondo le impostazioni.
 pub fn theme() {
     thread_local!(static RULES: RefCell<std::collections::HashSet<String>> = RefCell::default());
@@ -390,6 +404,7 @@ pub struct Seek { tab: usize, url: String, step: u8 }
 impl Seek {
     pub fn decode(self, b: &Browser, data: &str) { if let Some(h) = b.host() { h.download_image(Some(&cs(data)), 1, 64, 0, Some(&mut Early::new(self))) } }
     fn next(self, icon: Option<String>) {
+        if over() { return }
         let u = match self.step { 0 => url::Url::parse(&self.url).ok().and_then(|p| p.join("/favicon.ico").ok()).map(String::from), 1 => Some(self.url.clone()), _ => icon };
         let (Some(u), Some(mut r)) = (u, request_create()) else { return };
         r.set_url(Some(&cs(&u)));

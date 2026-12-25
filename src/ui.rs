@@ -187,6 +187,7 @@ fn launch(mut urls: Vec<String>, private: bool, show: bool) {
         match if update::resumed() { "session" } else { set.startup.as_str() } { "session" => urls = store::get().session.clone(), "home" if !set.home.is_empty() => urls = vec![internal::to_url(&set.home)], _ => {} }
     }
     window(urls, private, false);
+    if first { crate::tempo("finestra") }
 }
 /// Apre una finestra; le schede oltre la prima si caricano quando vengono mostrate.
 fn window(mut urls: Vec<String>, private: bool, setup: bool) {
